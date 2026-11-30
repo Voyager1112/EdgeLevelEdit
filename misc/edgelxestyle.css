@@ -3,6 +3,11 @@
     margin: 0;
     padding: 0;
     box-sizing: border-box;
+    --bg-toolbar:      #0f3460;
+    --bg-panel:        #16213e;
+    --border:          #1a4a7a;
+    --border-strong:   #1a4a7a;
+    --border-soft:     #1a4a7a;
 }
 body {
     background: #1a1a2e;

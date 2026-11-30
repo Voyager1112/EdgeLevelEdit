@@ -98,6 +98,11 @@
 
         const filePool = new Map();          // name -> { file, buffer, url }
         let currentESOData = null;
+        const selectedTris = new Map();   // mesh -> Set<原始三角形序号>
+        const hiddenTris   = new Map();   // mesh -> Set<原始三角形序号>
+        let selectionHighlight = null;    // 高亮 overlay mesh
+        let pointerDownInfo = null;       // 用于区分点击/拖动
+        const CLICK_DRAG_THRESHOLD = 5;   // 像素
         const materialTextures = new Map();  // matHash -> THREE.Texture
         const materialColors = new Map();    // matHash -> 0xRRGGBB
         const materialNodes = new Map();     // matHash -> treeNode（用于更新状态）
@@ -249,6 +254,18 @@
 
         // ================= 渲染模型 =================
         function renderESO(esoData) {
+        
+            // 清理选择/隐藏状态
+            if (selectionHighlight) {
+                if (selectionHighlight.parent) selectionHighlight.parent.remove(selectionHighlight);
+                selectionHighlight.geometry.dispose();
+                selectionHighlight.material.dispose();
+                selectionHighlight = null;
+            }
+            selectedTris.clear();
+            hiddenTris.clear();
+            updateSelectionUI();
+        
             if (currentObject) {
                 scene.remove(currentObject);
                 currentObject.traverse((child) => {
@@ -292,10 +309,13 @@
 
                 const mesh = new THREE.Mesh(geometry, mat);
                 mesh.userData.matHash = model.matHash;
+                mesh.userData.originalIndices = model.indices;   // 保留原始索引
+                mesh.userData.triangleMap = null;                // null = 未隐藏，恒等映射
                 group.add(mesh);
             });
 
             currentObject = group;
+            currentObject.userData.baseScale = group.scale.clone();  // 供缩放率使用
             scene.add(group);
             document.getElementById('tri-count').innerText = totalTris;
 
@@ -897,6 +917,299 @@
             return offset + 8;
         }
         
+        // ================= 视角控制 =================
+        function setView(view) {
+            if (!currentObject) return;
+            const box = new THREE.Box3().setFromObject(currentObject);
+            if (box.isEmpty()) return;
+            const center = box.getCenter(new THREE.Vector3());
+            const size = box.getSize(new THREE.Vector3());
+            const maxDim = Math.max(size.x, size.y, size.z) || 1;
+            const dist = maxDim * 1.6;
+        
+            controls.target.copy(center);
+            switch (view) {
+                case 'front':
+                    camera.up.set(0, 1, 0);
+                    camera.position.set(center.x, center.y, center.z + dist);
+                    break;
+                case 'top':
+                    camera.up.set(0, 0, -1);
+                    camera.position.set(center.x, center.y + dist, center.z);
+                    break;
+                case 'side':
+                    camera.up.set(0, 1, 0);
+                    camera.position.set(center.x + dist, center.y, center.z);
+                    break;
+                default: // reset：3/4 斜视角
+                    camera.up.set(0, 1, 0);
+                    camera.position.set(
+                        center.x + dist * 0.7,
+                        center.y + dist * 0.5,
+                        center.z + dist * 0.7
+                    );
+            }
+            camera.lookAt(center);
+            controls.update();
+        }
+        
+        // ================= 缩放率 =================
+        function applyScaleInput() {
+            if (!currentObject || !currentObject.userData.baseScale) return;
+            const v = parseFloat(document.getElementById('scale-input').value);
+            if (!isFinite(v) || v <= 0) return;
+            currentObject.scale.copy(currentObject.userData.baseScale).multiplyScalar(v);
+        }
+        
+        // ================= 拾取 / 选择 =================
+        function handlePick(event, action) {
+            if (!currentObject || !currentESOData) return;
+            const rect = renderer.domElement.getBoundingClientRect();
+            const mouse = new THREE.Vector2(
+                ((event.clientX - rect.left) / rect.width) * 2 - 1,
+                -((event.clientY - rect.top) / rect.height) * 2 + 1
+            );
+            const raycaster = new THREE.Raycaster();
+            raycaster.setFromCamera(mouse, camera);
+        
+            const meshes = currentObject.children.filter(c =>
+                c.isMesh && c.visible && !c.userData.isSelectionHighlight
+            );
+            const hits = raycaster.intersectObjects(meshes, false);
+            if (hits.length === 0) return;
+            const hit = hits[0];
+            const mesh = hit.object;
+            const faceRaw = hit.faceIndex;
+            if (faceRaw === undefined || faceRaw === null) return;
+        
+            // 映射回“原始三角形序号”
+            const triIndex = mesh.userData.triangleMap
+                ? mesh.userData.triangleMap[faceRaw]
+                : faceRaw;
+            if (triIndex === undefined) return;
+        
+            if (action === 'add') {
+                let set = selectedTris.get(mesh);
+                if (!set) { set = new Set(); selectedTris.set(mesh, set); }
+                set.add(triIndex);
+            } else {
+                const set = selectedTris.get(mesh);
+                if (!set) return;
+                set.delete(triIndex);
+                if (set.size === 0) selectedTris.delete(mesh);
+            }
+            updateSelectionHighlight();
+            updateSelectionUI();
+        }
+        
+        // ================= 高亮 overlay =================
+        function updateSelectionHighlight() {
+            if (selectionHighlight) {
+                if (selectionHighlight.parent) selectionHighlight.parent.remove(selectionHighlight);
+                selectionHighlight.geometry.dispose();
+                selectionHighlight.material.dispose();
+                selectionHighlight = null;
+            }
+            if (!currentObject || selectedTris.size === 0) return;
+        
+            const positions = [];
+            selectedTris.forEach((set, mesh) => {
+                const posAttr = mesh.geometry.attributes.position;
+                const orig = mesh.userData.originalIndices;
+                set.forEach(triIndex => {
+                    for (let k = 0; k < 3; k++) {
+                        const vi = orig[triIndex * 3 + k];
+                        positions.push(posAttr.getX(vi), posAttr.getY(vi), posAttr.getZ(vi));
+                    }
+                });
+            });
+            if (positions.length === 0) return;
+        
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            const mat = new THREE.MeshBasicMaterial({
+                color: 0xff2222,
+                side: THREE.DoubleSide,
+                transparent: true,
+                opacity: 0.6,
+                depthTest: false,
+                depthWrite: false
+            });
+            selectionHighlight = new THREE.Mesh(geo, mat);
+            selectionHighlight.renderOrder = 999;
+            selectionHighlight.userData.isSelectionHighlight = true;
+            currentObject.add(selectionHighlight);
+        }
+        
+        // ================= 隐藏 / 恢复 =================
+        function rebuildMeshIndex(mesh) {
+            const hidden = hiddenTris.get(mesh);
+            const orig = mesh.userData.originalIndices;
+            const totalTris = orig.length / 3;
+        
+            if (!hidden || hidden.size === 0) {
+                mesh.geometry.setIndex(new THREE.BufferAttribute(orig, 1));
+                mesh.userData.triangleMap = null;
+                mesh.visible = true;
+                return;
+            }
+        
+            const visibleIndices = [];
+            const map = [];
+            for (let i = 0; i < totalTris; i++) {
+                if (hidden.has(i)) continue;
+                map.push(i);
+                visibleIndices.push(orig[i * 3], orig[i * 3 + 1], orig[i * 3 + 2]);
+            }
+        
+            if (visibleIndices.length === 0) {
+                mesh.visible = false;
+                mesh.userData.triangleMap = null;
+                return;
+            }
+            mesh.visible = true;
+            const ArrType = (orig instanceof Uint32Array) ? Uint32Array : Uint16Array;
+            mesh.geometry.setIndex(new THREE.BufferAttribute(new ArrType(visibleIndices), 1));
+            mesh.userData.triangleMap = new Uint32Array(map);
+        }
+        
+        function hideSelected() {
+            if (!currentObject || selectedTris.size === 0) return;
+            selectedTris.forEach((set, mesh) => {
+                let h = hiddenTris.get(mesh);
+                if (!h) { h = new Set(); hiddenTris.set(mesh, h); }
+                set.forEach(i => h.add(i));
+            });
+            selectedTris.clear();
+            updateSelectionHighlight(); // 会清掉高亮
+            currentObject.children.forEach(c => {
+                if (c.isMesh && c.userData.originalIndices && hiddenTris.has(c)) {
+                    rebuildMeshIndex(c);
+                }
+            });
+            updateSelectionUI();
+        }
+        
+        function restoreHidden() {
+            if (!currentObject || hiddenTris.size === 0) return;
+            hiddenTris.clear();
+            currentObject.children.forEach(c => {
+                if (c.isMesh && c.userData.originalIndices) rebuildMeshIndex(c);
+            });
+            updateSelectionUI();
+        }
+        
+        // ================= UI 计数/按钮状态 =================
+        function updateSelectionUI() {
+            let selCount = 0, hidCount = 0;
+            selectedTris.forEach(s => selCount += s.size);
+            hiddenTris.forEach(s => hidCount += s.size);
+        
+            const selEl = document.getElementById('sel-count');
+            const hidEl = document.getElementById('hidden-count');
+            if (selEl) selEl.innerText = selCount;
+            if (hidEl) hidEl.innerText = hidCount;
+        
+            const btnHide    = document.getElementById('btn-hide-selected');
+            const btnRestore = document.getElementById('btn-restore-hidden');
+            const btnExport  = document.getElementById('btn-export-selected');
+            if (btnHide)    btnHide.disabled    = (selCount === 0);
+            if (btnRestore) btnRestore.disabled = (hidCount === 0);
+            if (btnExport)  btnExport.disabled  = (selCount === 0);
+        }
+        
+        // ================= 导出选中三角形 XML =================
+        function exportSelectedXML() {
+            if (!currentESOData || selectedTris.size === 0) {
+                alert('没有选中的三角形');
+                return;
+            }
+            const d = currentESOData;
+            let xml = `<?xml version="1.0" encoding="UTF-8"?>\n<Models V01="${d.v01}" V02="${d.v02}" `;
+            xml += `NodeChild="${d.hash1}" NodeSibling="${d.hash2}" `;
+            xml += `V07="${d.v07}" V08="${d.v08}" V09="${d.v09}" ScaleXYZ="${d.scaleXYZ}" `;
+            xml += `Translate="${d.translate.join(',')}" Rotate="${d.rotate.join(',')}" Scale="${d.scale.join(',')}" `;
+            xml += `V20="${d.v20}" V21="${d.v21}" `;
+            xml += `BoundingMin="${d.bMin.join(',')}" BoundingMax="${d.bMax.join(',')}">\n`;
+        
+            // 按 matHash 归组
+            const byMat = new Map();
+            selectedTris.forEach((set, mesh) => {
+                const matHash = mesh.userData.matHash;
+                if (!byMat.has(matHash)) byMat.set(matHash, []);
+                const posAttr   = mesh.geometry.attributes.position;
+                const normAttr  = mesh.geometry.attributes.normal;
+                const colorAttr = mesh.geometry.attributes.color;
+                const uvAttr    = mesh.geometry.attributes.uv;
+                const orig = mesh.userData.originalIndices;
+        
+                set.forEach(triIndex => {
+                    for (let k = 0; k < 3; k++) {
+                        const vi = orig[triIndex * 3 + k];
+                        const v = {
+                            pos: `${posAttr.getX(vi).toFixed(6)},${posAttr.getY(vi).toFixed(6)},${posAttr.getZ(vi).toFixed(6)}`
+                        };
+                        if (normAttr) {
+                            v.normal = `${normAttr.getX(vi).toFixed(6)},${normAttr.getY(vi).toFixed(6)},${normAttr.getZ(vi).toFixed(6)}`;
+                        }
+                        if (colorAttr) {
+                            const r = Math.floor(colorAttr.getX(vi) * 255).toString(16).padStart(2, '0');
+                            const g = Math.floor(colorAttr.getY(vi) * 255).toString(16).padStart(2, '0');
+                            const b = Math.floor(colorAttr.getZ(vi) * 255).toString(16).padStart(2, '0');
+                            v.color = `#${r}${g}${b}`;
+                        }
+                        if (uvAttr) {
+                            v.uv = `${uvAttr.getX(vi).toFixed(6)},${uvAttr.getY(vi).toFixed(6)}`;
+                        }
+                        byMat.get(matHash).push(v);
+                    }
+                });
+            });
+        
+            byMat.forEach((verts, matHash) => {
+                xml += `  <Model MaterialAsset="${matHash}">\n`;
+                for (let i = 0; i < verts.length; i += 3) {
+                    xml += `    <Triangle>\n`;
+                    for (let j = 0; j < 3; j++) {
+                        const v = verts[i + j];
+                        xml += `      <Vertex Position="${v.pos}"`;
+                        if (v.normal) xml += ` Normal="${v.normal}"`;
+                        if (v.color)  xml += ` Color="${v.color}"`;
+                        if (v.uv)     xml += ` TexCoord="${v.uv}"`;
+                        xml += ` />\n`;
+                    }
+                    xml += `    </Triangle>\n`;
+                }
+                xml += `  </Model>\n`;
+            });
+            xml += `</Models>`;
+        
+            const blob = new Blob([xml], { type: 'text/xml' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = (d.filename || 'model') + '_selected.xml';
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        }
+        
+        // ================= 拾取事件（依赖 renderer.domElement，需在 initThree 之后调用）=================
+        function initPicking() {
+            renderer.domElement.addEventListener('pointerdown', (e) => {
+                pointerDownInfo = { x: e.clientX, y: e.clientY, button: e.button, time: performance.now() };
+            });
+            renderer.domElement.addEventListener('pointerup', (e) => {
+                if (!pointerDownInfo) return;
+                const info = pointerDownInfo;
+                pointerDownInfo = null;
+                if (info.button !== e.button) return;
+                const dx = e.clientX - info.x, dy = e.clientY - info.y;
+                if (Math.hypot(dx, dy) > CLICK_DRAG_THRESHOLD) return;   // 拖动 → 交给 OrbitControls
+                if (performance.now() - info.time > 500) return;         // 长按不算点击
+                if (e.button === 0) handlePick(e, 'add');
+                else if (e.button === 2) handlePick(e, 'remove');
+            });
+        }
+        
         // ================= UI 事件绑定 =================
         const dropZone = document.getElementById('drop-zone');
         const fileInput = document.getElementById('file-input');
@@ -938,7 +1251,26 @@
             a.click();
         };
 
+        // 视角
+        document.getElementById('btn-view-reset').addEventListener('click', () => setView('reset'));
+        document.getElementById('btn-view-front').addEventListener('click', () => setView('front'));
+        document.getElementById('btn-view-top').addEventListener('click', () => setView('top'));
+        document.getElementById('btn-view-side').addEventListener('click', () => setView('side'));
+        
+        // 缩放率：回车或失焦才应用
+        const scaleInput = document.getElementById('scale-input');
+        scaleInput.addEventListener('change', applyScaleInput);
+        scaleInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { applyScaleInput(); scaleInput.blur(); }
+        });
+        
+        // 选择/隐藏/恢复/导出
+        document.getElementById('btn-hide-selected').addEventListener('click', hideSelected);
+        document.getElementById('btn-restore-hidden').addEventListener('click', restoreHidden);
+        document.getElementById('btn-export-selected').addEventListener('click', exportSelectedXML);
+        
         initThree();
+        initPicking();     // ← 必须放在 initThree 之后，因为要访问 renderer.domElement
     }
     </script>
 </head>
@@ -963,12 +1295,38 @@
             <label><input type="checkbox" id="wireframe"> 线框模式</label>
             <label><input type="checkbox" id="show-axes" checked> 坐标轴</label>
         </div>
+        <!-- 视角控制 -->
+        <div class="control-row">
+            <button id="btn-view-reset">重置视角</button>
+            <button id="btn-view-front">正视</button>
+            <button id="btn-view-top">俯视</button>
+            <button id="btn-view-side">侧视</button>
+        </div>
+        <!-- 缩放率 -->
+        <div class="control-row">
+            <label style="white-space:nowrap;">缩放率:</label>
+            <input type="number" id="scale-input" value="1" step="0.1" min="0.01"
+                   style="flex:1; padding:4px; background:#111; color:#eee; border:1px solid #444;">
+        </div>
+        <!-- 选择状态 -->
+        <div class="control-row" style="font-size:12px; color:#aaa;">
+            <span>选中: <b id="sel-count" style="color:#ff6a6a;">0</b></span>
+            <span>已隐藏: <b id="hidden-count" style="color:#ffd54f;">0</b></span>
+        </div>
+        <!-- 隐藏/恢复/导出 -->
+        <div class="control-row">
+            <button id="btn-hide-selected" disabled>隐藏选中</button>
+            <button id="btn-restore-hidden" disabled>恢复全部</button>
+        </div>
+        <div class="control-row">
+            <button id="btn-export-selected" disabled>导出选中 XML</button>
+        </div>
         <div class="control-row">
             <button id="btn-export-xml" disabled>导出 XML</button>
             <button id="btn-compile-eso" disabled>编译为 ESO</button>
         </div>
         <div class="control-row" style="font-size:11px; color:#888; margin-top:5px;">
-            提示: 展开材质节点可导入贴图 / 选择预设 / 调色
+            提示: 展开材质节点可导入贴图 / 选择预设 / 调色 | 左键选择三角形 / 右键取消选择
         </div>
     </div>
 </div>

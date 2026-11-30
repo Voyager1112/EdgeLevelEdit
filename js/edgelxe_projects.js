@@ -35,6 +35,28 @@ function loadProjectStore() {
     } catch { return { projects: [] }; }
 }
 
+// 确保当前关卡归属于一个项目
+function ensureCurrentProject() {
+    let pid = getCurrentProjectId();
+    const store = loadProjectStore();
+    
+    // 如果当前有 pid，但列表里找不到，说明数据损坏，重新建
+    if (pid && !store.projects.some(p => p.id === pid)) {
+        pid = null;
+    }
+    
+    // 如果没有 pid，立刻用当前编辑器状态创建一个
+    if (!pid) {
+        const data = captureCurrentData();
+        const name = (data && data.level && data.level.name) || '新建项目';
+        pid = createProject(name, data);
+        setCurrentProjectId(pid);
+        console.log(`[ProjectManager] 自动为当前关卡创建项目：${name}`);
+    }
+    return pid;
+}
+window.ensureCurrentProject = ensureCurrentProject;
+
 function saveProjectStore(store) {
     try {
         localStorage.setItem(PROJECTS_KEY, JSON.stringify(store));
@@ -485,24 +507,12 @@ function closeProjectManager() {
     if (dlg) { dlg.style.display = 'none'; dlg.classList.remove('active'); }
 }
 
-/*function createNewProjectFromUI() {
-    const n = prompt('新项目名：', '新项目');
-    if (n === null) return;
-    
-    saveCurrentToProject(); // 保存旧的
-    const id = createProject(n);
-    setCurrentProjectId(id); // 切过去
-    if (typeof newProject === 'function') newProject();
-    
-    showToast(`已创建项目：${n}`);
-    renderProjectList();
-}*/
-
 async function createNewProjectFromUI() {
     // ★ 替换原来的 prompt
     const n = await window.showCustomPrompt('新项目名：', '新项目');
     if (n === null) return;
     
+    ensureCurrentProject(); // 先把当前零散关卡塞进一个项目
     saveCurrentToProject(); // 保存旧的
     const id = createProject(n);
     setCurrentProjectId(id); // 切过去
@@ -529,10 +539,6 @@ function duplicateProjectFromUI(id) {
 }
 
 // 监听页面关闭，确保数据落盘
-window.addEventListener('beforeunload', () => {
-    if (window.PM && window.PM.sync) window.PM.sync();
-});
-
 window.addEventListener('beforeunload', (e) => {
     // 如果是大项目，弹出浏览器原生提示，防止用户直接关掉网页
     if (state._isLargeProject) {
@@ -548,7 +554,9 @@ window.addEventListener('beforeunload', (e) => {
         return e.returnValue;
     }
     
-    if (window.PM && window.PM.sync) window.PM.sync();
+    if (typeof require === 'undefined') {
+        if (window.PM && window.PM.sync) window.PM.sync();
+    }
 });
 // ---------- 对外接口 ----------
 window.PM = {

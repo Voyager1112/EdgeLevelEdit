@@ -356,8 +356,9 @@ function generateESO(xmlString, internalFileName) {
     return buffer;
 }
 
-function generateESOFromPngs(xmlDoc, pngs, theme, internalFileName, layeredMode) {
+function generateESOFromPngs(xmlDoc, pngs, theme, internalFileName, layeredMode, generateSnow) {
     layeredMode = !!layeredMode; // 默认 false = 原模式
+    generateSnow = !!generateSnow;
     const level = xmlDoc.documentElement;
     const sizeAttr = level.getAttribute('Size');
     const parts = sizeAttr.split('x').map(s => parseInt(s.trim(), 10));
@@ -426,6 +427,27 @@ function generateESOFromPngs(xmlDoc, pngs, theme, internalFileName, layeredMode)
     for (const arr of blocksByTheme) totalBlocks += arr.length;
     if (totalBlocks === 0) throw new Error('没有静态方块');
 
+    // ★ 新增：计算积雪坐标（支持满方块和半高块）
+    let snowBlocks = null;
+    if (generateSnow) {
+        snowBlocks = new Map();   // key: "x,y" -> { z, h }
+        for (let x = 0; x < W; x++) {
+            for (let y = 0; y < L; y++) {
+                for (let z = H - 1; z >= 0; z--) {
+                    const h = blocks3d[x][y][z];
+                    if (h > 0) { // ★ 支持半高块
+                        const isExitArea = exitPoint && (z === exitPoint.z - 1) &&
+                            Math.abs(x - exitPoint.x) <= 1 && Math.abs(y - exitPoint.y) <= 1;
+                        if (!isExitArea) {
+                            snowBlocks.set(`${x},${y}`, { z, h });
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     const step = 10;
     const modelsXml = [];
     let globalMinX = Infinity, globalMaxX = -Infinity;
@@ -461,7 +483,7 @@ function generateESOFromPngs(xmlDoc, pngs, theme, internalFileName, layeredMode)
     const baseY_bottom = -mainTranslate.y / mainScale;
     const baseZ = (-L - mainTranslate.z) / mainScale;
     
-    const MAX_TRIS_PER_MODEL = 20000;   // 60000 顶点，安全上限
+    const MAX_TRIS_PER_MODEL = 20000;   // 20000 顶点，安全上限
     /*如果还是卡/内存爆：说明 4 个主题循环里 triangles.join() 累计字符串太大。可以把 MAX_TRIS_PER_MODEL 从 20000 降到 5000，模型数变多但每个字符串更小，缓解峰值内存。*/
     
     for (let themeIdx = 0; themeIdx < 4; themeIdx++) {
@@ -510,8 +532,10 @@ function generateESOFromPngs(xmlDoc, pngs, theme, internalFileName, layeredMode)
 
             const isEven = ((x + y) % 2 === 0);
 
-            // 顶面：上方满方块 且 不在 exit 区域 → 跳过
-            if (!hasTop && !isExitArea) {
+            // 顶面
+            const snowInfo = snowBlocks && snowBlocks.get(`${x},${y}`);
+            const isSnowTop = snowInfo && snowInfo.z === z;
+            if (!hasTop && !isExitArea && !isSnowTop) {
                 const dV = layerVOffset(z);
                 const v0 = V_TOP_FACE_A + dV;
                 const v1 = V_TOP_FACE_B + dV;
@@ -570,6 +594,177 @@ function generateESOFromPngs(xmlDoc, pngs, theme, internalFileName, layeredMode)
         flushModel();
     }
 
+    // ★ 新增：生成积雪模型
+    if (generateSnow && snowBlocks && snowBlocks.size > 0) {
+        const SNOW_MAT = '9E2ADF40050DB82A';
+        const SNOW_TOP_COLOR = 'White';
+        const SNOW_EAVE_COLOR = '#E0D1A7';
+        
+        /*const peakRise = step * 0.086;
+        const inX = step * 0.08;
+        const inZ = step * 0.08;
+        const out = step * 0.1;
+        const drop = step * 0.14;*/
+
+        /*变量名	计算值 (当 step=10)	含义	视觉表现
+        peakRise	0.86	中心峰凸起高度	积雪的中心点（tC）比四个角高出多少。让雪面看起来像个微微隆起的小山丘，而不是完全平的。
+        inX	0.8	X轴向内收缩	雪面的左边缘和右边缘往方块中心缩进的距离。让雪看起来没有完全盖住方块的边缘。
+        inZ	0.8	Z轴向内收缩	雪面的前边缘和后边缘往方块中心缩进的距离。
+        out	1.0	雪檐向外延伸	东侧或南侧没有方块遮挡时，雪檐悬空伸出方块外部的长度。让雪看起来像在边缘“垂挂”了出去。
+        drop	1.4	雪檐向下垂落	伸出去的雪檐向下垂直掉落的深度。决定了边缘积雪看起来有多厚。
+        snowHeight 0  修改基础 y0（积雪基底高度）*/
+
+        const peakRise = step * 0.120;
+        const inX = step * 0.08;
+        const inZ = step * 0.08;
+        const out = step * 0.15;
+        const drop = step * 0.30;
+        const snowHeight = step * 0.30;
+
+        function fmt(v) {
+            return Number.isInteger(v) ? String(v) : v.toFixed(6);
+        }
+        // ★ 修复：本引擎正面 = 顶点顺时针方向，即法线应为 (p3-p1)×(p2-p1)
+        //   （原实现是 (p2-p1)×(p3-p1)，方向恰好相反，导致整模型法线朝内、光照错误）
+        function calcNormal(p1, p2, p3) {
+            const ax = p2.x - p1.x, ay = p2.y - p1.y, az = p2.z - p1.z;
+            const bx = p3.x - p1.x, by = p3.y - p1.y, bz = p3.z - p1.z;
+            const nx = az * by - ay * bz;   // = -(ay*bz - az*by)
+            const ny = ax * bz - az * bx;
+            const nz = ay * bx - ax * by;
+            const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+            if (len < 1e-9) return '0,0,0';
+            return `${(nx / len).toFixed(6)},${(ny / len).toFixed(6)},${(nz / len).toFixed(6)}`;
+        }
+        function tri(p1, p2, p3, color) {
+            const n = calcNormal(p1, p2, p3);
+            return `    <Triangle>\n      <Vertex Position="${fmt(p1.x)},${fmt(p1.y)},${fmt(p1.z)}" Normal="${n}" Color="${color}" />\n      <Vertex Position="${fmt(p2.x)},${fmt(p2.y)},${fmt(p2.z)}" Normal="${n}" Color="${color}" />\n      <Vertex Position="${fmt(p3.x)},${fmt(p3.y)},${fmt(p3.z)}" Normal="${n}" Color="${color}" />\n    </Triangle>`;
+        }
+
+        const snowTris = [];
+        for (const [key, snow] of snowBlocks) {
+            const [gx, gy] = key.split(',').map(Number);
+            const gz = snow.z;
+            
+            const x0 = baseX + gx * step;
+            const x1 = baseX + (gx + 1) * step;
+            const y0 = baseY_bottom + (gz + 1) * step + snowHeight; 
+            const z0 = baseZ + gy * step;
+            const z1 = baseZ + (gy + 1) * step;
+            
+            const yP = y0 + peakRise;
+
+            // 侧面判断：如果相邻坐标也有雪，则说明连成片，不生成侧檐
+            const snowInfoE = snowBlocks && snowBlocks.get(`${gx + 1},${gy}`);
+            const snowInfoS = snowBlocks && snowBlocks.get(`${gx},${gy + 1}`);
+            const hasEastSnow = snowInfoE && snowInfoE.z === gz;
+            const hasSouthSnow = snowInfoS && snowInfoS.z === gz;
+            
+
+
+            globalMinX = Math.min(globalMinX, x0 - inX);
+            globalMaxX = Math.max(globalMaxX, x1 + out);
+            globalMinY = Math.min(globalMinY, y0 - drop);
+            globalMaxY = Math.max(globalMaxY, yP);
+            globalMinZ = Math.min(globalMinZ, z0 - inZ);
+            globalMaxZ = Math.max(globalMaxZ, z1 + out);
+
+            const tNW = { x: x0 + inX, y: yP, z: z0 + inZ };
+            const tNE = { x: x1 - inX, y: yP, z: z0 + inZ };
+            const tSE = { x: x1 - inX, y: yP, z: z1 - inZ };
+            const tSW = { x: x0 + inX, y: yP, z: z1 - inZ };
+            const tC = { x: (x0+x1)/2, y: yP + step*0.02, z: (z0+z1)/2 };
+
+            // 1. 顶面
+            snowTris.push(tri(tNW, tNE, tC, SNOW_TOP_COLOR));
+            snowTris.push(tri(tNE, tSE, tC, SNOW_TOP_COLOR));
+            snowTris.push(tri(tSE, tSW, tC, SNOW_TOP_COLOR));
+            snowTris.push(tri(tSW, tNW, tC, SNOW_TOP_COLOR));
+            // 顶面过渡
+            const eN = { x: x1, y: yP - step*0.02, z: z0 + inZ };
+            const eS = { x: x1, y: yP - step*0.02, z: z1 - inZ };
+            const eN_out = { x: x1 + out, y: y0 + step*0.02, z: z0 };
+            const eS_out = { x: x1 + out, y: y0 + step*0.02, z: z1 };
+            
+            snowTris.push(tri(tNE, eN_out, eN, SNOW_TOP_COLOR));
+            snowTris.push(tri(tSE, eS, eS_out, SNOW_TOP_COLOR));
+            snowTris.push(tri(tNE, eN_out, eS_out, SNOW_TOP_COLOR));
+            snowTris.push(tri(tNE, eS_out, tSE, SNOW_TOP_COLOR));
+            // 顶面过渡
+            const sW = { x: x0 + inX, y: yP - step*0.02, z: z1 };
+            const sE = { x: x1 - inX, y: yP - step*0.02, z: z1 };
+            const sW_out = { x: x0, y: y0 + step*0.02, z: z1 + out };
+            const sE_out = { x: x1, y: y0 + step*0.02, z: z1 + out };
+            
+            snowTris.push(tri(tSW, sW, sW_out, SNOW_TOP_COLOR));
+            snowTris.push(tri(tSE, sE_out, sE, SNOW_TOP_COLOR));
+            snowTris.push(tri(tSW, tSE, sE_out, SNOW_TOP_COLOR));
+            snowTris.push(tri(tSW, sE_out, sW_out, SNOW_TOP_COLOR));
+            // 顶部缝合
+            const eSE_out = { x: x1 + out, y: y0 + step*0.02, z: z1 };
+            const sSE_out = { x: x1, y: y0 + step*0.02, z: z1 + out };
+            
+            snowTris.push(tri(tSE, eSE_out, sSE_out, SNOW_TOP_COLOR));
+            
+            // 东侧结构
+            if (!hasEastSnow) {
+
+                const eN_bot = { x: x1 + out, y: y0 - drop, z: z0 };
+                const eS_bot = { x: x1 + out, y: y0 - drop, z: z1 };
+                const eN_in = { x: x1, y: y0 - drop, z: z0 };
+                const eS_in = { x: x1, y: y0 - drop, z: z1 };
+
+                // ★ 修复：垂直侧面原绕序正面朝 -X（被剔除），交换第2、3顶点使其朝 +X
+                snowTris.push(tri(eN_out, eN_bot, eS_out, SNOW_EAVE_COLOR));
+                snowTris.push(tri(eS_out, eN_bot, eS_bot, SNOW_EAVE_COLOR));
+
+                // ★ 修复：底部回收原绕序正面朝上，交换后朝 -Y（朝下）
+                snowTris.push(tri(eN_bot, eN_in, eS_bot, SNOW_EAVE_COLOR));
+                snowTris.push(tri(eS_bot, eN_in, eS_in, SNOW_EAVE_COLOR));
+            }
+
+            // 南侧结构
+            if (!hasSouthSnow) {
+                const sW = { x: x0 + inX, y: yP - step*0.02, z: z1 };
+                const sE = { x: x1 - inX, y: yP - step*0.02, z: z1 };
+                const sW_out = { x: x0, y: y0 + step*0.02, z: z1 + out };
+                const sE_out = { x: x1, y: y0 + step*0.02, z: z1 + out };
+                const sW_bot = { x: x0, y: y0 - drop, z: z1 + out };
+                const sE_bot = { x: x1, y: y0 - drop, z: z1 + out };
+                const sW_in = { x: x0, y: y0 - drop, z: z1 };
+                const sE_in = { x: x1, y: y0 - drop, z: z1 };
+
+
+
+                // ★ 修复：垂直侧面原绕序正面朝 -Z，交换后朝 +Z
+                snowTris.push(tri(sW_out, sE_out, sW_bot, SNOW_EAVE_COLOR));
+                snowTris.push(tri(sE_out, sE_bot, sW_bot, SNOW_EAVE_COLOR));
+
+                // ★ 修复：底部回收原绕序正面朝上，交换后朝 -Y
+                snowTris.push(tri(sW_bot, sE_bot, sW_in, SNOW_EAVE_COLOR));
+                snowTris.push(tri(sE_bot, sE_in, sW_in, SNOW_EAVE_COLOR));
+            }
+
+            // 东南角交界缝合
+            if (!hasEastSnow && !hasSouthSnow) {
+                const eSE_bot = { x: x1 + out, y: y0 - drop, z: z1 };
+                const sSE_bot = { x: x1, y: y0 - drop, z: z1 + out };
+                const se_in = { x: x1, y: y0 - drop, z: z1 };
+
+                // 外侧垂直缝合（绕序原本正确，保持原样）
+                snowTris.push(tri(eSE_out, eSE_bot, sSE_out, SNOW_EAVE_COLOR));
+                snowTris.push(tri(sSE_out, eSE_bot, sSE_bot, SNOW_EAVE_COLOR));
+                // 底部回收缝合（绕序原本正确，保持原样）
+                snowTris.push(tri(eSE_bot, se_in, sSE_bot, SNOW_EAVE_COLOR));
+            }
+        }
+
+        for (let i = 0; i < snowTris.length; i += MAX_TRIS_PER_MODEL) {
+            const chunk = snowTris.slice(i, i + MAX_TRIS_PER_MODEL);
+            modelsXml.push(`  <Model MaterialAsset="${SNOW_MAT}">\n${chunk.join('\n')}\n  </Model>`);
+        }
+    }
+    
     if (modelsXml.length === 0) throw new Error('没有生成有效模型');
 
     // 使用默认主题的 NodeChild / Translate / Scale

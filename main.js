@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, session, Menu, MenuItem } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -8,7 +8,8 @@ let win = null;
 
 // ★ 核心代码：强制把数据存到 exe 所在目录的 Data 文件夹
 const exeDir = path.dirname(app.getPath('exe'));
-const portableDataPath = path.join(exeDir, 'Editor_Data');
+const portableDataPath = path.join(exeDir, 'EdgeEditor_Data');
+process.env.ELECTRON_USER_DATA_PATH = portableDataPath;
 
 // 如果目录不存在则创建
 if (!fs.existsSync(portableDataPath)) {
@@ -27,7 +28,7 @@ function createWindow() {
       contextIsolation: false
     }
   });
-
+  
   win.setMenuBarVisibility(false);
   win.loadFile('index.html');
 
@@ -42,6 +43,35 @@ function createWindow() {
         }
       }
     };
+  });
+
+  // ★ 新增：处理右键菜单
+  win.webContents.on('context-menu', (event, params) => {
+    // 如果在输入框、文本域或可编辑区域，显示完整菜单
+    if (params.isEditable) {
+      const menu = new Menu();
+      menu.append(new MenuItem({ label: '撤销', role: 'undo', enabled: params.editFlags.canUndo }));
+      menu.append(new MenuItem({ label: '重做', role: 'redo', enabled: params.editFlags.canRedo }));
+      menu.append(new MenuItem({ type: 'separator' }));
+      menu.append(new MenuItem({ label: '剪切', role: 'cut', enabled: params.editFlags.canCut }));
+      menu.append(new MenuItem({ label: '复制', role: 'copy', enabled: params.editFlags.canCopy }));
+      menu.append(new MenuItem({ label: '粘贴', role: 'paste', enabled: params.editFlags.canPaste }));
+      menu.append(new MenuItem({ type: 'separator' }));
+      menu.append(new MenuItem({ label: '全选', role: 'selectAll' }));
+      
+      menu.popup({ window: win });
+      return;
+    }
+    
+    // 如果只是选中了普通文本（非输入框），只提供复制功能
+    if (params.selectionText && params.selectionText.trim() !== '') {
+      const menu = new Menu();
+      menu.append(new MenuItem({ label: '复制', role: 'copy' }));
+      menu.popup({ window: win });
+      return;
+    }
+
+    // 其他情况（右键点在空白处）可以不弹菜单，或者加个“检查”之类的调试项
   });
 
   win.on('closed', () => {
@@ -60,6 +90,24 @@ ipcMain.on('open-manager', () => {
         width: 900, height: 750, title: 'EDGE 关卡管理器',
         webPreferences: { nodeIntegration: true, contextIsolation: false }
     });
+    
+    // 管理器窗口的右键菜单
+    managerWin.webContents.on('context-menu', (event, params) => {
+        if (params.isEditable) {
+            const menu = new Menu();
+            menu.append(new MenuItem({ label: '剪切', role: 'cut', enabled: params.editFlags.canCut }));
+            menu.append(new MenuItem({ label: '复制', role: 'copy', enabled: params.editFlags.canCopy }));
+            menu.append(new MenuItem({ label: '粘贴', role: 'paste', enabled: params.editFlags.canPaste }));
+            menu.append(new MenuItem({ type: 'separator' }));
+            menu.append(new MenuItem({ label: '全选', role: 'selectAll' }));
+            menu.popup({ window: managerWin });
+        } else if (params.selectionText) {
+            const menu = new Menu();
+            menu.append(new MenuItem({ label: '复制', role: 'copy' }));
+            menu.popup({ window: managerWin });
+        }
+    });
+    
     managerWin.setMenuBarVisibility(false);
     managerWin.loadFile('./misc/level_manager.html');
     managerWin.on('closed', () => { managerWin = null; });
@@ -86,30 +134,26 @@ ipcMain.handle('save-mapping', async (e, gameDir, content) => {
 // 在 main.js 的顶部引入 Buffer
 // 之前已有的引用不需要动，把下面的 IPC 替换/新增进去
 
-// ★ 新增：计算 ESO 文件名（与编译器完全一致的 CRC 算法）
-// ★ 新增：计算 ESO 文件名（与编译器完全一致的 CRC 算法）
-function generateEsoName(filename) {
-    // ★ 极其安全：强制剔除可能带有的扩展名
-    let pureName = filename.replace(/\.(bin|eso)$/i, '');
-
+// 计算 ESO 文件名（与编译器完全一致的 CRC 算法）
+const _CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
     const poly = 0xEDB88320;
-    let crcTable = new Uint32Array(256);
     for (let i = 0; i < 256; i++) {
-        let crc = i;
-        for (let j = 0; j < 8; j++) crc = (crc & 1) ? ((crc >>> 1) ^ poly) : (crc >>> 1);
-        crcTable[i] = crc;
+        let c = i;
+        for (let j = 0; j < 8; j++) c = (c & 1) ? ((c >>> 1) ^ poly) : (c >>> 1);
+        t[i] = c;
     }
+    return t;
+})();
+
+function generateEsoName(filename) {
+    let pureName = filename.replace(/\.(bin|eso)$/i, '');
     const bytes = Buffer.from(pureName, 'utf-8');
-    const reversed = Buffer.alloc(bytes.length);
-    for (let i = 0; i < bytes.length; i++) reversed[i] = bytes[bytes.length - 1 - i];
-    
     let crc = 0;
-    for (let b of reversed) crc = (crc >>> 8) ^ crcTable[(crc ^ b) & 0xFF];
-    
-    // ★ 关键修复：使用 >>> 0 强制转为无符号32位正整数，避免出现负数
-    crc = crc >>> 0;
-    
-    return crc.toString(16).toUpperCase().padStart(8, '0') + '050DB82A' + '.eso';
+    for (let i = bytes.length - 1; i >= 0; i--) {
+        crc = (crc >>> 8) ^ _CRC_TABLE[(crc ^ bytes[i]) & 0xFF];
+    }
+    return (crc >>> 0).toString(16).toUpperCase().padStart(8, '0') + '050DB82A' + '.eso';
 }
 
 // 读取 BIN 文件头部的关卡名和 ID（极快，仅读前几十字节）
@@ -245,7 +289,8 @@ ipcMain.handle('save-file', async (event, { defaultName, customDir, buffer }) =>
     if (customDir && fs.existsSync(customDir)) {
       filePath = path.join(customDir, defaultName);
     } else {
-      const result = await dialog.showSaveDialog(win, { defaultPath: defaultName });
+      const parentWin = BrowserWindow.fromWebContents(event.sender) || win;
+      const result = await dialog.showSaveDialog(parentWin, { defaultPath: defaultName });
       if (result.canceled) return { success: false, error: 'canceled' };
       filePath = result.filePath;
     }
@@ -292,16 +337,23 @@ ipcMain.on('launch-python-recorder', (event) => {
 
 // 编辑器 -> 管理器
 ipcMain.on('push-level-to-manager', (e, filename, binData, esoData) => {
-    if (!managerWin) {
-        // 如果管理器没打开，就先打开它
-        ipcMain.emit('open-manager');
-        // 等待窗口加载完成后再发送
-        managerWin.webContents.on('did-finish-load', () => {
+    if (!managerWin) ipcMain.emit('open-manager');
+
+    const send = () => {
+        // 每次发送前都做完整检查：对象存在、未被销毁、且 webContents 未被销毁
+        if (managerWin && !managerWin.isDestroyed() && managerWin.webContents && !managerWin.webContents.isDestroyed()) {
+            managerWin.focus();
             managerWin.webContents.send('install-from-editor', filename, binData, esoData);
-        });
-    } else {
-        managerWin.focus();
-        managerWin.webContents.send('install-from-editor', filename, binData, esoData);
+        }
+    };
+
+    // ★ 核心修复：在访问 webContents 前，先确认 managerWin 依然有效
+    if (managerWin && !managerWin.isDestroyed() && managerWin.webContents) {
+        if (managerWin.webContents.isLoading()) {
+            managerWin.webContents.once('did-finish-load', send);
+        } else {
+            send();
+        }
     }
 });
 

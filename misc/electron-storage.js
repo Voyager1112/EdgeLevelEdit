@@ -118,14 +118,16 @@
     // ---- 数据目录 ----
     let dataDir;
     try {
-        const base = (typeof window.__ELECTRON_USER_DATA__ === 'string'
-                && window.__ELECTRON_USER_DATA__)
-            || process.cwd();
-        if (!window.__ELECTRON_USER_DATA__) {
-            console.warn('[electron-storage] 未注入 __ELECTRON_USER_DATA__，'
-                + '回退到 process.cwd()，打包后数据目录可能漂移');
+        const envPath = typeof process !== 'undefined' && process.env && process.env.ELECTRON_USER_DATA_PATH;
+        const base = (typeof window.__ELECTRON_USER_DATA__ === 'string' && window.__ELECTRON_USER_DATA__)
+            || envPath;
+
+        if (base) {
+            dataDir = base; // ★ 如果主进程已经指定了具体的路径，直接使用，不要再拼接
+        } else {
+            dataDir = path.join(process.cwd(), CONFIG.dirName); // 浏览器或旧版回退
+            console.warn('[electron-storage] 未注入路径，回退到 process.cwd()，数据目录可能漂移');
         }
-        dataDir = path.join(base, CONFIG.dirName);
     } catch (e) {
         console.error('[electron-storage] 解析数据目录失败:', e);
         return;
@@ -391,18 +393,17 @@
     }
 
     // ---- 退出前 flush ----
-    //window.addEventListener('beforeunload', flushNow);
     window.addEventListener('beforeunload', () => {
         if(_saveTimer){
             clearTimeout(_saveTimer);
             _saveTimer = null;
             doRealSaveCache();
         }
+        if (window.PM && window.PM.sync) window.PM.sync();
         // 同时调用storage层flushNow，把storage内部pendingOps立刻写入wal
         if(window.localStorage && typeof window.localStorage.flushNow === 'function'){
             window.localStorage.flushNow();
         }
-        if (window.PM && window.PM.sync) window.PM.sync();
     });
 
     window.addEventListener('pagehide', flushNow);

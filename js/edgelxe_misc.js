@@ -1660,8 +1660,9 @@ document.getElementById('compileImportBtn').addEventListener('click', async () =
         } else if (pngFiles.length > 0) {
             const theme = parseInt(compileTheme.value, 10);
             const layeredMode = document.getElementById('compileLayeredTexture')?.checked || false;
+            const generateSnow = document.getElementById('compileGenerateSnow')?.checked || false;
             try {
-                esoBuffer = generateESOFromPngs(compiler.xml, compiler.pngs, theme, baseName, layeredMode);
+                esoBuffer = generateESOFromPngs(compiler.xml, compiler.pngs, theme, baseName, layeredMode, generateSnow);
                 esoName = generateEsoName(baseName);
                 addCompileLog('info', `已生成 ESO${layeredMode ? '（层高渐变）' : ''} (${esoBuffer.byteLength} 字节)`);
             } catch (e) {
