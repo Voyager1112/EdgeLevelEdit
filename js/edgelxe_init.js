@@ -839,24 +839,28 @@ B 通道（模型高度）
     }, { passive: false });
     canvas.addEventListener('touchend', () => handleCanvasLeave());
 
-	document.getElementById('elemFilterSelect').addEventListener('change', updateElemList);
+    document.getElementById('elemFilterSelect').addEventListener('change', updateElemList);
 
-	(function initLevelPropsToggle() {
-		const btn = document.getElementById('toggleLevelPropsBtn'), area = document.getElementById('levelPropsArea');
-		if (!btn || !area) return;
-		const STORAGE_KEY = 'level_props_collapsed';
-		function applyState(collapsed) { area.classList.toggle('collapsed', collapsed); btn.textContent = collapsed ? '▼' : '▲'; }
-		try { applyState(localStorage.getItem(STORAGE_KEY) === 'true'); } catch (e) {}
-		btn.addEventListener('click', function() {
-			const collapsed = !area.classList.contains('collapsed');
-			applyState(collapsed); try { localStorage.setItem(STORAGE_KEY, String(collapsed)); } catch (e) {}
-		});
-	})();
-    
+    (function initLevelPropsToggle() {
+      const btn = document.getElementById('toggleLevelPropsBtn'), area = document.getElementById('levelPropsArea');
+      if (!btn || !area) return;
+      const STORAGE_KEY = 'level_props_collapsed';
+      function applyState(collapsed) { area.classList.toggle('collapsed', collapsed); btn.textContent = collapsed ? '▼' : '▲'; }
+      try { applyState(localStorage.getItem(STORAGE_KEY) === 'true'); } catch (e) {}
+      btn.addEventListener('click', function() {
+        const collapsed = !area.classList.contains('collapsed');
+        applyState(collapsed); try { localStorage.setItem(STORAGE_KEY, String(collapsed)); } catch (e) {}
+      });
+    })();
+      
     (function enableLiveLevelProps() {
         const area = document.getElementById('levelPropsArea'); if (!area) return;
-        const applyLive = (() => { let t = null; return () => { clearTimeout(t); t = setTimeout(() => { try { applyLevel(); } catch (e) {} }, 150); }; })();
-        area.querySelectorAll('input').forEach(el => { el.addEventListener(['sizeW','sizeL','sizeH'].includes(el.id) ? 'change' : 'input', applyLive); });
+        // ★ 改为失焦/回车才应用，不再实时触发
+        area.querySelectorAll('input').forEach(el => {
+            el.addEventListener('change', () => {
+                try { applyLevel(); } catch (e) { console.error(e); }
+            });
+        });
     })();
     
     // 设置面板
@@ -972,7 +976,7 @@ B 通道（模型高度）
                 <div id="miniMapPanel" style="position: fixed; left: 0; top: 0; background: var(--bg-panel); border: 1px solid var(--border-strong); box-shadow: var(--shadow-modal); z-index: 999; display: flex; flex-direction: column; touch-action: none;">
                     <div id="miniMapHeader" style="padding: 4px 8px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; cursor: move;">
                         <span style="font-size: 11px; font-weight: bold; color: var(--text-dim);">🗺️ 小地图</span>
-                        <span style="font-size: 10px; color: var(--text-faint); cursor:pointer;" onclick="document.getElementById('miniMapBody').style.display = document.getElementById('miniMapBody').style.display === 'none' ? 'flex' : 'none';">折叠</span>
+                        <span style="font-size: 16px; color: var(--text-faint); cursor:pointer;" onclick="document.getElementById('miniMapBody').style.display = document.getElementById('miniMapBody').style.display === 'none' ? 'flex' : 'none';"> ↕️ </span><!--折叠/展开-->
                     </div>
                     <div id="miniMapBody" style="padding: 8px; display: flex; flex-direction: column; gap: 8px;">
                         <canvas id="miniMapCanvas" width="150" height="150" style="background: #0a0a1a; cursor: crosshair; border: 1px solid var(--border); touch-action: none;"></canvas>
@@ -1038,7 +1042,7 @@ B 通道（模型高度）
             let isDraggingPanel = false, pStartX, pStartY, pStartLeft, pStartTop;
 
             header.addEventListener('pointerdown', (e) => {
-                if (e.target.tagName === 'SPAN' && e.target.textContent === '折叠') return;
+                if (e.target.tagName === 'SPAN' && e.target.textContent === ' ↕️ ') return;// 折叠/展开
                 panel.dataset.userMoved = '1';
                 isDraggingPanel = true;
                 pStartX = e.clientX; pStartY = e.clientY;

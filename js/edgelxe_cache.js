@@ -120,8 +120,12 @@ function triggerLargeProjectMode() {
     state._isLargeProject = true;
     
     localStorage.removeItem(CACHE_KEY);
-    if (window.PM) {
+    /*if (window.PM) {
         localStorage.removeItem('edge_proj_data_' + window.PM.getCurrentProjectId());
+    }*/
+    
+    if (localStorage.getItem(CACHE_V3_META)) {
+        try { localStorage.removeItem(CACHE_KEY); } catch (_) {}
     }
     
     if (!document.getElementById('largeProjectWarning')) {
@@ -254,7 +258,8 @@ function _finishLoadCache() {
     // ---- 重建空间索引（同时填充 _spatialEntries） ----
     rebuildSpatialIndex();
     _recalcStaticCounts();
-
+    // 根据加载的数据重新推算内部 ID 计数器，防止刷新后从 1 开始
+    if (typeof _recalcIdCounters === 'function') _recalcIdCounters();
     // ---- 撤销基线：清空栈 ----
     state._undoStack = [];
     state._redoStack = [];
@@ -263,7 +268,7 @@ function _finishLoadCache() {
     
     if (typeof _syncToolbarCheckboxes === 'function') _syncToolbarCheckboxes();
     if (typeof syncVisibilityUI === 'function') syncVisibilityUI();
-    // ★ 数据全换了：3D 静态池化必须重建
+    // 数据全换了：3D 静态池化必须重建
     if (typeof window._markStatic3DDirty === 'function') window._markStatic3DDirty();
     if (typeof _markAllDirty === 'function') _markAllDirty();
 
@@ -272,6 +277,10 @@ function _finishLoadCache() {
         if (typeof clear3DScene === 'function') clear3DScene();
     }
     _markMiniMapStale();
+    // 调用清理
+    if (typeof _cleanupLocalStorageGarbage === 'function') {
+        _cleanupLocalStorageGarbage();
+    }
 }
 
 function loadCache() {
@@ -408,3 +417,77 @@ function saveSettingsOnly() {
     localStorage.setItem(CACHE_V3_META, JSON.stringify(meta));
   } catch (e) { console.warn('保存设置失败', e); }
 }
+
+// 清理无用的历史垃圾数据（在加载/切换时调用）
+function _cleanupLocalStorageGarbage() {
+    try {
+        const keysToRemove = [];
+        
+        const metaRaw = localStorage.getItem('edge_xml_editor_v3_meta');
+        let maxH = 0;
+        if (metaRaw) {
+            try {
+                const meta = JSON.parse(metaRaw);
+                if (meta.level && meta.level.size) maxH = meta.level.size.h;
+            } catch (_) {}
+        }
+
+        // 判断旧版数据是否已经迁移成功
+        const isMigrated = !!metaRaw; 
+
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (!k) continue;
+
+            // --- 规则 A：旧版唯一大 Key ---
+            // ★ 修复：只有在确认新版 meta 存在（即已成功迁移）时，才清理旧版大包
+            /*if (k === 'edge_xml_editor' && isMigrated) {
+                keysToRemove.push(k);
+                continue;
+            }*/
+            // 更保守
+            if (k === 'edge_xml_editor' && isMigrated) {
+                // 只在 v3 layer 数据确实存在时才删（防止迁移半途失败）
+                const hasV3Layer = Array.from({ length: localStorage.length }).some((_, i) => {
+                    const kk = localStorage.key(i);
+                    return kk && kk.startsWith('edge_xml_editor_v3_layer_');
+                });
+                if (hasV3Layer) keysToRemove.push(k);
+            }
+
+            // --- 规则 B：超高层 ---
+            // 已移除，尊重用户修改尺寸的容错性
+
+            // --- 规则 C：已经被删除的项目的独立数据 ---
+            if (k.startsWith('edge_proj_data_')) {
+                const pid = k.replace('edge_proj_data_', '');
+                const currentPid = localStorage.getItem('edge_xml_editor_current_pid');
+                // 如果不是当前正在打开的项目，去项目列表里查一下
+                if (pid !== currentPid) {
+                    const projectsRaw = localStorage.getItem('edge_xml_editor_projects');
+                    let projectExists = false;
+                    if (projectsRaw) {
+                        try {
+                            const store = JSON.parse(projectsRaw);
+                            if (store.projects && store.projects.some(p => p.id === pid)) {
+                                projectExists = true;
+                            }
+                        } catch (_) {}
+                    }
+                    // 只有列表里确实没它了，才清理
+                    if (!projectExists) {
+                        keysToRemove.push(k);
+                    }
+                }
+            }
+        }
+
+        if (keysToRemove.length > 0) {
+            keysToRemove.forEach(k => localStorage.removeItem(k));
+            console.log(`[Storage] 已清理 ${keysToRemove.length} 个无用垃圾数据`);
+        }
+    } catch (e) {
+        console.warn('清理垃圾数据失败:', e);
+    }
+}
+window._cleanupLocalStorageGarbage = _cleanupLocalStorageGarbage;

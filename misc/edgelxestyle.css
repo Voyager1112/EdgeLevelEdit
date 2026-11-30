@@ -3,11 +3,15 @@
     margin: 0;
     padding: 0;
     box-sizing: border-box;
+    --bg:              #0f3460;
     --bg-toolbar:      #0f3460;
     --bg-panel:        #16213e;
     --border:          #1a4a7a;
     --border-strong:   #1a4a7a;
     --border-soft:     #1a4a7a;
+    --accent:          #00aaff;
+    --accent-hover:    #ffffff;
+    --accent-soft:     #035CB3;
 }
 body {
     background: #1a1a2e;

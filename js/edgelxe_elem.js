@@ -250,6 +250,39 @@ function _flushSessionUndo() {
     // _redoStack 已被 _recordStep 每次清空，无需处理
 }
 
+// 顶部新增
+let _stepBatchBuffer = null;
+
+function _recordStep(step) {
+    if (state._suppressUndo) return;
+    
+    // ★ 如果处于 batch 收集模式，只暂存不进栈
+    if (_stepBatchBuffer) {
+        _stepBatchBuffer.push(step);
+        return;
+    }
+    
+    // ... 原有逻辑（push 到 state._undoStack）...
+    if (!state._undoStack) state._undoStack = [];
+    if (!state._redoStack) state._redoStack = [];
+    state._undoStack.push(step);
+    if (state._undoStack.length > UNDO_MAX_STEPS) state._undoStack.shift();
+    state._redoStack.length = 0;
+}
+
+function _beginBatch() { _stepBatchBuffer = []; }
+
+function _endBatch() {
+    const items = _stepBatchBuffer;
+    _stepBatchBuffer = null;
+    if (!items || items.length === 0) return;
+    if (items.length === 1) {
+        _recordStep(items[0]);   // 只有 1 条直接记录
+    } else {
+        _recordStep({ kind: 'batch', items });   // 多条合成 batch
+    }
+}
+
 function _restoreProps(target, src) {
 	for (const k of Object.keys(target)) if (!(k in src)) delete target[k];
 	Object.assign(target, src);
@@ -368,15 +401,26 @@ window.redo = function () {
 };
 
 function _afterUndoRedo() {
-	rebuildSpatialIndex();   // 撤销可能一次动多个元素，保守全量重建
-	_validateSelectedElement();
-	requestRender();
-	if (typeof threeScene !== 'undefined' && threeScene) render3D();
-	updatePanel(); updateElemList(); updateStatus();
-	//_markAllDirty();
-	saveCache();
-}
+    // ★ 修复 1：不再全量标脏，直接利用 _applyStep 内部已经做好的精准标脏
+    saveCache(); // ★ 核心：优先执行存盘，确保数据立刻落地！
 
+    try {
+        rebuildSpatialIndex();
+        _validateSelectedElement();
+        
+        // ★ 修复 2：同步顶部的 Level 属性面板（尺寸、名字等）和画布
+        if (typeof syncLevelUI === 'function') syncLevelUI();
+        
+        requestRender();
+        if (typeof threeScene !== 'undefined' && threeScene) render3D();
+        updatePanel();
+        updateElemList();
+        updateStatus();
+    } catch (e) {
+        // 捕获 UI 刷新异常，防止影响已经完成的存档
+        console.error('撤销/重做后 UI 刷新异常:', e);
+    }
+}
 // ============ 空间索引增量 ============
 const _spatialEntries = new WeakMap();
 
@@ -899,150 +943,247 @@ function initStaticBlocks() {
 }
 
 function applyLevel() {
-	const id = levelIdInput.value.trim() || '10001';
-	const name = levelNameInput.value.trim() || 'MyLevel';
-	const timeStr = levelTimeInput.value;
-	const times = timeStr.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
-	if (times.length !== 5) { showToast('时间阈值必须为5个数字'); return; }
-	for (let i = 1; i < times.length; i++) {
-		if (times[i] <= times[i - 1]) { showToast('时间阈值必须严格递增'); return; }
-	}
-	const w = parseInt(sizeWInput.value) || 10;
-	const l = parseInt(sizeLInput.value) || 10;
-	const h = parseInt(sizeHInput.value) || 3;
-	if (w < 1 || l < 1 || h < 1) { showToast('尺寸至少 1x1x1'); return; }
-	const spawn = parseCoord(spawnInput.value);
-	if (!spawn) { showToast('出生点格式错误'); return; }
-	const exit = parseCoord(exitInput.value);
-	if (!exit) { showToast('终点格式错误'); return; }
+    // ============ 1. 读取并校验（原逻辑不变） ============
+    const id = levelIdInput.value.trim() || '10001';
+    const name = levelNameInput.value.trim() || 'MyLevel';
+    const timeStr = levelTimeInput.value;
+    const times = timeStr.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
+    if (times.length !== 5) { showToast('时间阈值必须为5个数字'); return; }
+    for (let i = 1; i < times.length; i++) {
+        if (times[i] <= times[i - 1]) { showToast('时间阈值必须严格递增'); return; }
+    }
+    const w = parseInt(sizeWInput.value) || 10;
+    const l = parseInt(sizeLInput.value) || 10;
+    const h = parseInt(sizeHInput.value) || 3;
+    if (w < 1 || l < 1 || h < 1) { showToast('尺寸至少 1x1x1'); return; }
+    const spawn = parseCoord(spawnInput.value);
+    if (!spawn) { showToast('出生点格式错误'); return; }
+    const exit = parseCoord(exitInput.value);
+    if (!exit) { showToast('终点格式错误'); return; }
+
     const themeV = parseInt(levelThemeInput.value);
     const theme = isNaN(themeV) ? 0 : clamp(themeV, 0, 3);
-
     const musicJavaV = parseInt(musicJavaInput.value);
     const musicJava = isNaN(musicJavaV) ? 0 : clamp(musicJavaV, 0, 11);
-
     const musicV = parseInt(musicInput.value);
     const music = isNaN(musicV) ? 6 : clamp(musicV, 0, 24);
-
     const zoomV = parseInt(levelZoomInput.value);
     const zoom = isNaN(zoomV) ? -1 : zoomV;
-	// 读取 Angle 和 FOV，不赋默认值
-	const angleStr = levelAngleInput.value.trim();
-	const fovStr = levelFovInput.value.trim();
-	let angleVal = NaN, fovVal = NaN;
-	if (angleStr !== '') {
-		let v = parseInt(angleStr);
-		if (!isNaN(v)) angleVal = clamp(v, -184, 184);
-	}
-	if (fovStr !== '') {
-		let v = parseInt(fovStr);
-		if (!isNaN(v)) fovVal = clamp(v, 0, 184);
-	}
-	// 删除或设置属性
-	if (!isNaN(angleVal)) state.level.angle = angleVal;
-	else delete state.level.angle;
-	if (!isNaN(fovVal)) state.level.fov = fovVal;
-	else delete state.level.fov;
-	// ModelTheme
-	if (modelThemeInput.value.trim() !== '') {
-		let v = parseInt(modelThemeInput.value);
-		if (!isNaN(v) && v >= 0) state.level.modelTheme = v;
-		else delete state.level.modelTheme;
-	} else {
-		delete state.level.modelTheme;
-	}
 
-	state.level.id = id;
-	state.level.name = name;
-	state.level.timeThresholds = times;
-	state.level.size = { w, l, h };
-	state.level.spawn = spawn;
-	state.level.exit = exit;
-	state.level.theme = theme;
-	state.level.musicJava = musicJava;
-	state.level.music = music;
-	state.level.zoom = zoom;
-	state.level.angle = angleVal;
-	state.level.fov = fovVal;
-	
-	updateCanvasRangeFromSize();
-
-    // 静态方块按新尺寸裁剪（保留按需创建，只转换非空层）
-    const newStatic = {};
-    for (const zKey in state.staticBlocks) {
-        const zNum = parseInt(zKey, 10);
-        if (isNaN(zNum) || zNum < 0 || zNum >= h) continue;
-        const oldLayer = state.staticBlocks[zKey];
-        if (!oldLayer) continue;
-
-        let hasBlock = false;
-        for (let y = 0; y < oldLayer.length && !hasBlock; y++) {
-            const row = oldLayer[y];
-            if (!row) continue;
-            for (let x = 0; x < row.length; x++) {
-                if (row[x]) { hasBlock = true; break; }
-            }
-        }
-        if (!hasBlock) continue;
-
-        const newLayer = Array.from({ length: l }, () => Array(w).fill(null));
-        for (let y = 0; y < Math.min(l, oldLayer.length); y++) {
-            const srcRow = oldLayer[y];
-            if (!srcRow) continue;
-            for (let x = 0; x < Math.min(w, srcRow.length); x++) {
-                newLayer[y][x] = srcRow[x] || null;
-            }
-        }
-        newStatic[zKey] = newLayer;
+    const angleStr = levelAngleInput.value.trim();
+    const fovStr = levelFovInput.value.trim();
+    let angleVal = NaN, fovVal = NaN;
+    if (angleStr !== '') {
+        let v = parseInt(angleStr);
+        if (!isNaN(v)) angleVal = clamp(v, -184, 184);
     }
-    state.staticBlocks = newStatic;
+    if (fovStr !== '') {
+        let v = parseInt(fovStr);
+        if (!isNaN(v)) fovVal = clamp(v, 0, 184);
+    }
+
+    const useAngleEl = document.getElementById('levelUseAngle');
+    const useAngle = useAngleEl ? useAngleEl.checked : false;
+
+    // ============ 2. 抓取 before，应用新属性 ============
+    const beforeLevel = _cloneDeep(state.level);
+    const oldSize = { w: state.level.size.w, l: state.level.size.l, h: state.level.size.h };
+    const isSizeChanged = (oldSize.w !== w || oldSize.l !== l || oldSize.h !== h);
+
+    _beginBatch();   // ★ 开始收集
+    try {
+
+        // 应用属性（直接修改 state.level）
+        state.level.id = id;
+        state.level.name = name;
+        state.level.timeThresholds = times;
+        state.level.size = { w, l, h };
+        state.level.spawn = spawn;
+        state.level.exit = exit;
+        state.level.theme = theme;
+        state.level.musicJava = musicJava;
+        state.level.music = music;
+        state.level.zoom = zoom;
+        if (!isNaN(angleVal)) state.level.angle = angleVal; else delete state.level.angle;
+        if (!isNaN(fovVal)) state.level.fov = fovVal; else delete state.level.fov;
+        if (modelThemeInput.value.trim() !== '') {
+            let v = parseInt(modelThemeInput.value);
+            if (!isNaN(v) && v >= 0) state.level.modelTheme = v;
+            else delete state.level.modelTheme;
+        } else {
+            delete state.level.modelTheme;
+        }
+        state.levelUseAngle = useAngle;
+
+        // ============ 3. 处理尺寸变化（如有） ============
+        if (isSizeChanged) {
+            // ★ 顺序很重要：先记录越界方块/层的删除，最后才记录 level 变更
+            // 这样撤销时 pop 出来的第一条就是 level set（恢复大尺寸），后续 static step 才有效
+            _applyLevelSizeSteps(oldSize, { w, l, h });
+        }
+
+        // ============ 4. 最后记录 level 本身的变更 ============
+        _recordStep({
+            kind: 'set',
+            target: state.level,
+            before: beforeLevel,
+            after: _cloneDeep(state.level),
+            type: 'meta'
+        });
+        _markDirty('meta');
+    
+    } finally {
+        _endBatch();   // ★ 结束收集，打包成一条 batch
+    }
+
+    // ============ 5. UI 刷新 ============
+    updateCanvasRangeFromSize();
     _recalcStaticCounts();
-
-	const filterPos = (arr, getPos) => arr.filter(item => {
-		const p = getPos(item);
-		return p && typeof p.x === 'number' && typeof p.y === 'number' && typeof p.z === 'number';
-	});
-	state.movingPlatforms = filterPos(state.movingPlatforms, getMovingPos);
-	state.fallingPlatforms = filterPos(state.fallingPlatforms, m => ({ x: m.x, y: m.y, z: m.z }));
-	state.prisms = filterPos(state.prisms, m => ({ x: m.x, y: m.y, z: m.z }));
-	state.resizers = filterPos(state.resizers, m => ({ x: m.x, y: m.y, z: m.z }));
-	state.bumpers = filterPos(state.bumpers, m => ({ x: m.x, y: m.y, z: m.z }));
-	state.checkpoints = filterPos(state.checkpoints, m => ({ x: m.x, y: m.y, z: m.z }));
-	state.cameraTriggers = filterPos(state.cameraTriggers, m => ({ x: m.x, y: m.y, z: m.z }));
-	state.buttons = state.buttons.filter(m => {
-		if (m.movingPlatformID) return true;
-		return m.x !== null && m.x !== undefined && isFinite(m.x) &&
-			   m.y !== null && m.y !== undefined && isFinite(m.y) &&
-			   m.z !== null && m.z !== undefined && isFinite(m.z);
-	});
-	state.otherCubes = filterPos(state.otherCubes, m => ({ x: m.triggerX, y: m.triggerY, z: m.triggerZ }));
-	state.darkCubes = filterPos(state.darkCubes, m => ({ x: m.triggerX, y: m.triggerY, z: m.triggerZ }));
-
-	layerInput.value = state.currentLayer;
-
-	const useAngleEl = document.getElementById('levelUseAngle');
-	const useAngle = useAngleEl ? useAngleEl.checked : false;
-	state.levelUseAngle = useAngle;
-
-	requestRender();
-	updatePanel();
-	updateElemList();
+    layerInput.value = state.currentLayer;
     const maxLayer = Math.max(getLayerRange().maxZ, state.currentLayer);
-	layerInput.max = maxLayer;
-	layerInput.value = state.currentLayer;
-	if (threeScene) {
-		clear3DScene();
-	}
+    layerInput.max = maxLayer;
 
-	// ★ 数组引用被 filterPos 替换，撤销栈失效；作为宏观操作整体清空
-	state._undoStack = [];
-	state._redoStack = [];
-	rebuildSpatialIndex();
-	_markAllDirty();
+    if (typeof window._markStatic3DDirty === 'function') window._markStatic3DDirty();
+    const _view3d = document.getElementById('view3dContainer');
+    if (typeof threeScene !== 'undefined' && threeScene && _view3d && _view3d.classList.contains('active')) {
+        if (typeof clear3DScene === 'function') clear3DScene();
+    }
 
-	uniInterface();
-	syncLevelUI();
-	showToast('Level 属性已应用');
+    rebuildSpatialIndex();
+    requestRender();
+    updatePanel();
+    updateElemList();
+    uniInterface();
+    syncLevelUI();
+    showToast('Level 属性已应用');
+}
+
+/**
+ * 尺寸变更时，精准裁剪 staticBlocks 并记录越界方块的撤销 step。
+ * 不重建 staticBlocks 对象，保持数组引用不变（除了被完全删掉的层）。
+ */
+function _applyLevelSizeSteps(oldSize, newSize) {
+    const { w: oldW, l: oldL, h: oldH } = oldSize;
+    const { w, l, h } = newSize;
+
+    // ---- A. 处理超高层（z >= h）：整层删除，用 layerClear ----
+    for (const zKey of Object.keys(state.staticBlocks)) {
+        const z = parseInt(zKey, 10);
+        if (isNaN(z)) continue;
+        if (z >= h) {
+            const layerData = state.staticBlocks[zKey];
+            if (layerData) {
+                _recordStep({
+                    kind: 'layerClear',
+                    z,
+                    before: _cloneDeep(layerData),
+                    after: null
+                });
+            }
+            delete state.staticBlocks[zKey];
+            _markDirty(`layer_${z}`);
+        }
+    }
+
+    // ---- B. 处理剩余层的行列变化（z < h） ----
+    for (const zKey of Object.keys(state.staticBlocks)) {
+        const z = parseInt(zKey, 10);
+        if (isNaN(z) || z >= h) continue;
+        const layer = state.staticBlocks[zKey];
+        if (!layer) continue;
+
+        let layerChanged = false;
+
+        // --- B1. l 变小：删除尾部行 ---
+        if (l < oldL) {
+            for (let y = l; y < layer.length; y++) {
+                const row = layer[y];
+                if (!row) continue;
+                for (let x = 0; x < row.length; x++) {
+                    if (row[x]) {
+                        _recordStep({
+                            kind: 'static', x, y, z,
+                            before: _cloneDeep(row[x]), after: null
+                        });
+                        layerChanged = true;
+                    }
+                }
+            }
+            layer.length = l;
+        }
+        // --- B2. l 变大：补齐 null 行 ---
+        else if (l > oldL) {
+            while (layer.length < l) {
+                layer.push(Array(w > oldW ? w : oldW).fill(null));
+            }
+            layerChanged = true;
+        }
+
+        // --- B3. w 变小：裁剪每行尾部 ---
+        if (w < oldW) {
+            for (let y = 0; y < layer.length; y++) {
+                const row = layer[y];
+                if (!row) continue;
+                for (let x = w; x < row.length; x++) {
+                    if (row[x]) {
+                        _recordStep({
+                            kind: 'static', x, y, z,
+                            before: _cloneDeep(row[x]), after: null
+                        });
+                        layerChanged = true;
+                    }
+                }
+                row.length = w;
+            }
+        }
+        // --- B4. w 变大：每行补齐 null 列 ---
+        else if (w > oldW) {
+            for (let y = 0; y < layer.length; y++) {
+                const row = layer[y];
+                if (!row) { layer[y] = Array(w).fill(null); continue; }
+                while (row.length < w) row.push(null);
+            }
+            layerChanged = true;
+        }
+
+        if (layerChanged) _markDirty(`layer_${z}`);
+    }
+    // ---- C. 清理越界的 resizer ----
+    // resizer 严格受尺寸约束，越界会导致游戏崩溃或无效果
+    // 逆向遍历数组，splice 后索引不偏移
+    for (let i = state.resizers.length - 1; i >= 0; i--) {
+        const r = state.resizers[i];
+        const isOutOfBounds =
+            r.x < 0 || r.x >= w ||
+            r.y < 0 || r.y >= l ||
+            r.z <= 0 || r.z > h;   // 注意：resizer 的 z 必须 > 0 且 <= h
+    
+        if (isOutOfBounds) {
+            _recordStep({
+                kind: 'remove',
+                array: state.resizers,
+                index: i,
+                target: r,
+                effects: [],   // resizer 被引用的情况极少，先置空
+                type: 'resizer'
+            });
+            state.resizers.splice(i, 1);
+            _markDirty('resizer');
+        }
+    }
+    // ---- D. 修正越界的 spawn / exit ----
+    // 这两个是 level 的字段，越界会导致游戏崩溃，直接 clamp 到边界内
+    const clampPoint = (p) => {
+        if (!p) return;
+        p.x = Math.max(0, Math.min(w - 1, p.x));
+        p.y = Math.max(0, Math.min(l - 1, p.y));
+        p.z = Math.max(1, Math.min(h, p.z));  // Edge 里 spawn/exit 的 z 通常是 1~h
+    };
+    // 但要记录到撤销栈：clamp 是修改，需要记录 spawn/exit 的 before/after
+    // 不过 spawn/exit 就在 state.level 里，level set 已经涵盖
+    // 所以这里直接 clamp 即可，撤销 level set 时会一并恢复
+    clampPoint(state.level.spawn);
+    clampPoint(state.level.exit);
 }
 
 // 橡皮擦处理

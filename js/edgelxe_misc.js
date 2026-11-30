@@ -43,7 +43,7 @@ window.updateElementId = function(type, oldId, newId) {
 		let newCandidate;
 		do {
 			const suffix = Math.floor(Math.random() * 16777216).toString(16).padStart(6, '0');
-			newCandidate = candidate + suffix;
+			newCandidate = candidate + '-' + suffix;
 			attempts++;
 		} while (allIds.has(newCandidate) && attempts < 30);
 		if (allIds.has(newCandidate)) {
@@ -489,68 +489,35 @@ function rebuildSpatialIndex() {
 }
 
 function generateInternalId(prefix) {
-	// 确保计数器存在
-	if (!state._idCounters) {
-		state._idCounters = {};
-	}
-	if (!state._idCounters[prefix]) {
-		state._idCounters[prefix] = 0;
-	}
+    if (!state._idCounters) state._idCounters = {};
+    if (!state._idCounters[prefix]) state._idCounters[prefix] = 0;
 
-	// 收集所有已存在的内部 ID（全局唯一）
-	const allIds = new Set();
-	const typeKeys = [
-		'movingPlatforms', 'fallingPlatforms', 'prisms', 'resizers',
-		'bumpers', 'checkpoints', 'cameraTriggers', 'buttons',
-		'buttonSequences', 'otherCubes', 'darkCubes'
-	];
-	typeKeys.forEach(key => {
-		const arr = state[key] || [];
-		arr.forEach(item => {
-			if (item.id) allIds.add(item.id);
-		});
-	});
+    // 收集所有已存在的内部 ID 用于防冲突
+    const allIds = new Set();
+    const typeKeys = [
+        'movingPlatforms', 'fallingPlatforms', 'prisms', 'resizers',
+        'bumpers', 'checkpoints', 'cameraTriggers', 'buttons',
+        'buttonSequences', 'otherCubes', 'darkCubes'
+    ];
+    typeKeys.forEach(key => {
+        const arr = state[key] || [];
+        arr.forEach(item => { if (item.id) allIds.add(item.id); });
+    });
 
-	// 尝试生成唯一 ID
-	let base;
-	let candidate;
-	let attempts = 0;
-	do {
-		state._idCounters[prefix]++;
-		base = prefix + state._idCounters[prefix];
-		candidate = base;
+    let candidate;
+    let attempts = 0;
+    
+    // 因为 _recalcIdCounters 已经计算了安全起点，这里基本上只会 ++ 一次
+    do {
+        state._idCounters[prefix]++;
+        candidate = prefix + state._idCounters[prefix];
+        attempts++;
+    } while (allIds.has(candidate) && attempts < 1000);
 
-		// 如果冲突，追加 6 位随机十六进制后缀
-		if (allIds.has(candidate)) {
-			const suffix = Math.floor(Math.random() * 16777216)
-								 .toString(16)
-								 .padStart(6, '0');
-			candidate = base + suffix;
-			// 极低概率再次冲突，再试几次
-			let extra = 0;
-			while (allIds.has(candidate) && extra < 10) {
-				extra++;
-				const suffix2 = Math.floor(Math.random() * 16777216)
-									 .toString(16)
-									 .padStart(6, '0');
-				candidate = base + suffix2;
-			}
-			// 终极保险：使用时间戳
-			if (allIds.has(candidate)) {
-				candidate = base + Date.now().toString(16).slice(-6);
-			}
-		}
-		attempts++;
-	} while (allIds.has(candidate) && attempts < 20);
+    // ★ 核心：确保计数器更新后，把 meta 标脏，下次保存时存下来
+    if (typeof _markDirty === 'function') _markDirty('meta');
 
-	// 最后的保底
-	while (allIds.has(candidate)) {
-		candidate = base + Math.floor(Math.random() * 16777216)
-						   .toString(16)
-						   .padStart(6, '0');
-	}
-
-	return candidate;
+    return candidate;
 }
 
 function getArrayByType(type) {
@@ -2606,3 +2573,72 @@ function setCanvasEditMode(mode) {
 }
 
 window.setCanvasEditMode = setCanvasEditMode;
+
+function _recalcIdCounters() {
+    state._idCounters = {};
+    const allElems = [
+        ...state.movingPlatforms,
+        ...state.fallingPlatforms,
+        ...state.prisms,
+        ...state.resizers,
+        ...state.bumpers,
+        ...state.checkpoints,
+        ...state.cameraTriggers,
+        ...state.buttons,
+        ...state.buttonSequences,
+        ...state.otherCubes,
+        ...state.darkCubes
+    ];
+    // 把按钮序列里的子按钮也算上
+    state.buttonSequences.forEach(seq => {
+        if (seq.buttons) allElems.push(...seq.buttons);
+    });
+
+    // 1. 将 ID 按前缀分类，收集所有的数字
+    const prefixNumbers = {}; // prefix -> Set of numbers
+    
+    allElems.forEach(el => {
+        if (!el.id) return;
+        
+        // 清洗历史遗留：如果是 7 位以上的纯数字，截断后 6 位
+        let baseId = el.id.split('_')[0].split('-')[0];
+        const match = baseId.match(/^([A-Za-z]+)(\d+)/);
+        if (match) {
+            const prefix = match[1];
+            let numStr = match[2];
+            if (numStr.length >= 7) {
+                numStr = numStr.substring(0, numStr.length - 6);
+            }
+            const num = parseInt(numStr, 10);
+            if (!isNaN(num)) {
+                if (!prefixNumbers[prefix]) prefixNumbers[prefix] = new Set();
+                prefixNumbers[prefix].add(num);
+            }
+        }
+    });
+
+    // 2. 为每个前缀寻找一个“连续 100 个空位”的起始点
+    for (const prefix in prefixNumbers) {
+        const usedSet = prefixNumbers[prefix];
+        let start = 0;
+        
+        // 从 0 开始向上滑动探测
+        while (true) {
+            let collision = false;
+            // 检查从 start + 1 到 start + 100 有没有被占用
+            for (let i = 1; i <= 100; i++) {
+                if (usedSet.has(start + i)) {
+                    // 一旦碰到占用的数字，就把起点直接拉到该数字，重新开始探测
+                    start = start + i;
+                    collision = true;
+                    break;
+                }
+            }
+            if (!collision) {
+                // 连续 100 个都没有被占用，这就是我们要的安全起点
+                break;
+            }
+        }
+        state._idCounters[prefix] = start;
+    }
+}

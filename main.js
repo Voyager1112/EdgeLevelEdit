@@ -6,16 +6,19 @@ const { spawn } = require('child_process');
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=4096');
 let win = null;
 
-// ★ 核心代码：强制把数据存到 exe 所在目录的 Data 文件夹
+// 强制把数据存到 exe 所在目录的 Data 文件夹
 const exeDir = path.dirname(app.getPath('exe'));
-const portableDataPath = path.join(exeDir, 'EdgeEditor_Data');
-process.env.ELECTRON_USER_DATA_PATH = portableDataPath;
-
+const portableDataPath = path.join(exeDir, 'Editor_Data');
+//process.env.ELECTRON_USER_DATA_PATH = portableDataPath;
+const portableUserDataPath = path.join(exeDir, 'EdgeEditor_Data');
+process.env.ELECTRON_USER_DATA_PATH = portableUserDataPath;
 // 如果目录不存在则创建
 if (!fs.existsSync(portableDataPath)) {
     fs.mkdirSync(portableDataPath, { recursive: true });
 }
-
+if (!fs.existsSync(portableUserDataPath)) {
+    fs.mkdirSync(portableUserDataPath, { recursive: true });
+}
 // 覆盖 Electron 的默认数据路径（必须在 app.whenReady() 之前调用）
 app.setPath('userData', portableDataPath);
 

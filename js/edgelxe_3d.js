@@ -4,30 +4,221 @@ let threeCamera = null;
 let threeRenderer = null;
 let threeControls = null;
 let threeObjects = [];
-
 let raycaster = null;
 let pointer = null;
-
 const maxDistance = 500;
 
+let _threeResizeObserver = null;
+function initThreeResizeObserver() {
+    if (_threeResizeObserver) return;
+    const container = document.getElementById('threeContainer');
+    if (!container) return;
+    
+    _threeResizeObserver = new ResizeObserver(() => {
+        // 容器的内部尺寸一有变化，立刻精准调整
+        resizeThreeRenderer();
+    });
+    _threeResizeObserver.observe(container);
+}
+
+// ============ 3D 性能优化：共享几何体池 ============
+const _sharedGeos = {
+    moving: null, falling: null, prism: null, bumper: null,
+    checkpoint: null, camera: null, button: null, seqButton: null,
+    otherTrigger: null, otherCube: null, darkTrigger: null, darkCube: null,
+    spawnCone: null, exitCone: null
+};
+// ✅ 替换Object.values includes，使用WeakSet O(1)判断共享几何体
+const sharedGeoSet = new WeakSet();
+// ============ 【全局实体材质池，只初始化一次】 ============
+const matPool = {
+    moving: null,
+    falling: null,
+    prism: null,
+    bumper: null,
+    checkpoint: null,
+    cameraTrigger: null,
+    button: null,
+    seqButton: null,
+    otherTrigger: null,
+    otherCube: null,
+    darkTrigger: null,
+    darkCube: null,
+    spawnCone: null,
+    exitCone: null
+};
+function initSharedMaterials() {
+    if (matPool.moving) return;
+    matPool.moving = new THREE.MeshStandardMaterial({
+        color: 0x4488FF,
+        transparent: true,
+        opacity: 0.7,
+        roughness: 0.5,
+        metalness: 0.2,
+        emissive: 0x4488FF,
+        emissiveIntensity: 0.05
+    });
+    matPool.moving.userData.sharedMaterial = true;
+
+    matPool.falling = new THREE.MeshStandardMaterial({
+        color: 0xFF8800,
+        roughness: 0.5,
+        metalness: 0.2
+    });
+    matPool.falling.userData.sharedMaterial = true;
+
+    matPool.prism = new THREE.MeshStandardMaterial({
+        color: 0x00FFFF,
+        roughness: 0.5,
+        metalness: 0.2,
+        emissive: 0x00FFFF,
+        emissiveIntensity: 0.05
+    });
+    matPool.prism.userData.sharedMaterial = true;
+
+    matPool.bumper = new THREE.MeshStandardMaterial({
+        color: 0xFF4444,
+        roughness: 0.4,
+        metalness: 0.3,
+        emissive: 0xFF4444,
+        emissiveIntensity: 0.08
+    });
+    matPool.bumper.userData.sharedMaterial = true;
+
+    matPool.checkpoint = new THREE.MeshStandardMaterial({
+        color: 0x44FF44,
+        roughness: 0.5,
+        metalness: 0.2,
+        emissive: 0x44FF44,
+        emissiveIntensity: 0.05
+    });
+    matPool.checkpoint.userData.sharedMaterial = true;
+
+    matPool.cameraTrigger = new THREE.MeshStandardMaterial({
+        color: 0xAA44FF,
+        roughness: 0.2,
+        metalness: 0.5,
+        emissive: 0xAA44FF,
+        emissiveIntensity: 0.1
+    });
+    matPool.cameraTrigger.userData.sharedMaterial = true;
+
+    matPool.button = new THREE.MeshStandardMaterial({
+        color: 0xFF44FF,
+        roughness: 0.5,
+        metalness: 0.2,
+        emissive: 0xFF44FF,
+        emissiveIntensity: 0.05
+    });
+    matPool.button.userData.sharedMaterial = true;
+
+    matPool.seqButton = new THREE.MeshStandardMaterial({
+        color: 0xFFAA44,
+        roughness: 0.5,
+        metalness: 0.2,
+        emissive: 0xFFAA44,
+        emissiveIntensity: 0.05
+    });
+    matPool.seqButton.userData.sharedMaterial = true;
+
+    matPool.otherTrigger = new THREE.MeshStandardMaterial({
+        color: 0x44CCFF,
+        emissive: 0x44CCFF,
+        emissiveIntensity: 0.2
+    });
+    matPool.otherTrigger.userData.sharedMaterial = true;
+
+    matPool.otherCube = new THREE.MeshStandardMaterial({
+        color: 0x66DDFF,
+        transparent: true,
+        opacity: 0.8
+    });
+    matPool.otherCube.userData.sharedMaterial = true;
+
+    matPool.darkTrigger = new THREE.MeshStandardMaterial({
+        color: 0x555555,
+        emissive: 0x333333
+    });
+    matPool.darkTrigger.userData.sharedMaterial = true;
+
+    matPool.darkCube = new THREE.MeshStandardMaterial({
+        color: 0x777777,
+        transparent: true,
+        opacity: 0.8
+    });
+    matPool.darkCube.userData.sharedMaterial = true;
+
+    matPool.spawnCone = new THREE.MeshStandardMaterial({
+        color: 0x44dd88,
+        roughness: 0.4,
+        metalness: 0.1,
+        emissive: 0x44dd88,
+        emissiveIntensity: 0.06,
+        transparent: true,
+        opacity: 0.6
+    });
+    matPool.spawnCone.userData.sharedMaterial = true;
+
+    matPool.exitCone = new THREE.MeshStandardMaterial({
+        color: 0xdd4444,
+        roughness: 0.4,
+        metalness: 0.1,
+        emissive: 0xdd4444,
+        emissiveIntensity: 0.06,
+        transparent: true,
+        opacity: 0.6
+    });
+    matPool.exitCone.userData.sharedMaterial = true;
+}
+
+function initSharedGeos() {
+    if (_sharedGeos.moving) return;
+    const blockSize = 1;
+    const gap = 0.04;
+    const size = blockSize - gap;
+
+    _sharedGeos.moving = new THREE.BoxGeometry(size, size, size);
+    _sharedGeos.falling = new THREE.BoxGeometry(size, size * 0.1, size);
+    _sharedGeos.prism = new THREE.BoxGeometry(blockSize * 0.2, blockSize * 0.2, blockSize * 0.2);
+    _sharedGeos.bumper = new THREE.BoxGeometry(blockSize - gap * 0.5, blockSize - gap * 0.5, blockSize - gap * 0.5);
+    _sharedGeos.checkpoint = new THREE.OctahedronGeometry(0.3);
+    _sharedGeos.camera = new THREE.ConeGeometry(0.25, 0.4, 4);
+    _sharedGeos.button = new THREE.BoxGeometry(blockSize * 0.5, blockSize * 0.08, blockSize * 0.5);
+    _sharedGeos.seqButton = new THREE.BoxGeometry(blockSize * 0.5, blockSize * 0.08, blockSize * 0.5);
+    _sharedGeos.otherTrigger = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+    _sharedGeos.otherCube = new THREE.BoxGeometry(0.6, 0.6, 0.6);
+    _sharedGeos.darkTrigger = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+    _sharedGeos.darkCube = new THREE.BoxGeometry(0.6, 0.6, 0.6);
+    _sharedGeos.spawnCone = new THREE.ConeGeometry(0.45, 1.0, 16);
+    _sharedGeos.exitCone = new THREE.ConeGeometry(0.45, 1.0, 16);
+
+    // 全部加入WeakSet
+    Object.values(_sharedGeos).forEach(g => {
+        if(g) sharedGeoSet.add(g);
+    });
+}
+// 复用高亮框
+let _reusedSelectedHelper = null;
+let _reusedHoverHelper = null;
+// 3D 复制选区线框
+let _copySelectionBoxHelper = null;
+// 将线段放入一个 Group，方便快速清理
+const _lineGroup = new THREE.Group();
 function ensureRaycasterReady() {
     if (typeof THREE === 'undefined') return false;
     if (!raycaster) raycaster = new THREE.Raycaster();
     if (!pointer) pointer = new THREE.Vector2();
     return true;
 }
-
 function getThreeColors() {
     return {
         bg: 0x0a0a1a,         // ★ 3D 背景固定为黑色
-        grid: 0x334466,       // 网格线次要颜色
-        center: 0x6688aa      // 网格线主轴线颜色
+        grid: 0x708090,       // 网格线次要颜色
+        center: 0xbebebe      // 网格线主轴线颜色
     };
 }
-
 let mouseDownPos = { x: 0, y: 0 };
 let isDragging = false;
-
 function initThree() {
 	if (!ensureRaycasterReady()) {
         console.warn('THREE 尚未加载，稍后重试');
@@ -36,31 +227,33 @@ function initThree() {
 	const container = document.getElementById('threeContainer');
 	// 如果已经初始化，直接返回
 	if (threeRenderer) return;
-	
+
 	const width = container.clientWidth || 400;
 	const height = container.clientHeight || 400;
-	const colors = getThreeColors(); // ★ 获取当前主题颜色
-    
+	const colors = getThreeColors(); // 获取当前主题颜色
+
 	// 场景
 	const scene = new THREE.Scene();
 	//scene.background = new THREE.Color(0x1a1a2e);
-	scene.background = new THREE.Color(colors.bg); // ★ 使用动态颜色
-    
+	scene.background = new THREE.Color(colors.bg); // 使用动态颜色
+
 	// 相机
 	const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
 	camera.position.set(15, 12, 15);
 	camera.lookAt(0, 0, 0);
-	
+
 	// 渲染器
 	const renderer = new THREE.WebGLRenderer({ antialias: true });
+	window.renderer = renderer; // test-初始化渲染器时挂载到 window
 	renderer.setSize(width, height);
 	renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 	renderer.shadowMap.enabled = true;
 	renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 	container.appendChild(renderer.domElement);
-	
+
 	// 控制器
 	const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    // 阻尼平滑
 	controls.enableDamping = true;
 	controls.dampingFactor = 0.08;
 	controls.autoRotate = false;
@@ -76,31 +269,32 @@ function initThree() {
 			input.value = dist.toFixed(1);
 		}
 	});
+
 	// 灯光
 	const ambientLight = new THREE.AmbientLight(0x404060, 0.5);
 	scene.add(ambientLight);
-	
+
 	const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
 	dirLight.position.set(10, 20, 10);
 	dirLight.castShadow = true;
 	dirLight.shadow.mapSize.width = 1024;
 	dirLight.shadow.mapSize.height = 1024;
 	scene.add(dirLight);
-	
+
 	const fillLight = new THREE.DirectionalLight(0x8888ff, 0.4);
 	fillLight.position.set(-10, 5, -10);
 	scene.add(fillLight);
-	
+
 	const rimLight = new THREE.DirectionalLight(0xffaa66, 0.3);
 	rimLight.position.set(0, -5, 15);
 	scene.add(rimLight);
-	
+
 	// 网格地面
 	//const gridHelper = new THREE.GridHelper(30, 30, 0x6688aa, 0x334466);
     const gridHelper = new THREE.GridHelper(30, 30, colors.center, colors.grid);
 	gridHelper.position.y = -0.01;
 	scene.add(gridHelper);
-	
+
 	// 地面半透明平面（接收阴影）
 	const groundGeo = new THREE.PlaneGeometry(30, 30);
 	const groundMat = new THREE.ShadowMaterial({ opacity: 0.3 });
@@ -109,12 +303,27 @@ function initThree() {
 	ground.position.y = -0.01;
 	ground.receiveShadow = true;
 	scene.add(ground);
-	
+
 	threeScene = scene;
 	threeCamera = camera;
 	threeRenderer = renderer;
 	threeControls = controls;
-	
+
+	// 挂载线段分组和高亮框
+    threeScene.add(_lineGroup);
+    initSharedGeos();
+    initSharedMaterials();
+
+    _reusedSelectedHelper = new THREE.Box3Helper(new THREE.Box3(), 0xffffff);
+    _reusedSelectedHelper.visible = false;
+    threeScene.add(_reusedSelectedHelper);
+
+    _reusedHoverHelper = new THREE.Box3Helper(new THREE.Box3(), 0xffff00);
+    _reusedHoverHelper.visible = false;
+    threeScene.add(_reusedHoverHelper);
+    
+    // 启动尺寸监听
+    initThreeResizeObserver();
 	// 启动动画循环
 	animate3D();
 }
@@ -144,10 +353,8 @@ function animate3D() {
     if (threeControls) threeControls.update();
     threeRenderer.render(threeScene, threeCamera);
 }
-
 // 3D 相机状态管理
 let isFirst3DRender = true;
-
 // 重置相机到默认视角
 function resetCamera() {
 	if (!threeCamera || !threeControls) return;
@@ -158,7 +365,6 @@ function resetCamera() {
 	threeControls.target.set(0, h/2 * 0.5, 0);
 	threeControls.update();
 }
-
 // ---- 获取当前相机方向向量（归一化） ----
 function getCameraDirection() {
 	if (!threeCamera || !threeControls) return null;
@@ -167,7 +373,6 @@ function getCameraDirection() {
 	if (dir.length() < 0.001) return null;
 	return dir.clone().normalize();
 }
-
 // ---- 设置相机距离（保持方向不变） ----
 function setCameraDistance(dist, updateInput = true) {
 	if (!threeCamera || !threeControls) return;
@@ -194,7 +399,6 @@ function setCameraDistance(dist, updateInput = true) {
 		if (input) input.value = dist.toFixed(1);
 	}
 }
-
 // ---- 设置视角方向 ----
 function setViewDirection(dirVec, label) {
 	if (!threeCamera || !threeControls) return;
@@ -210,82 +414,82 @@ function setViewDirection(dirVec, label) {
 	if (input) input.value = dist.toFixed(1);
 	showToast(label + ' 视角');
 }
-
 // ---- 正视图 ----
 function setViewFront() {
 	setViewDirection(new THREE.Vector3(0, 0, 1), '正视图');
 }
-
 // ---- 俯视图 ----
 function setViewTop() {
 	setViewDirection(new THREE.Vector3(0, 1, 0), '俯视图');
 }
-
 function setViewSide() {
 	setViewDirection(new THREE.Vector3(1, 0, 0), '侧视图');
 }
-
 const meshPool = new Map();   // 键为 "type:id"，值为 THREE.Mesh
 const linePool = new Map();   // 存放虚线等辅助线（可选）
-
 let selectedHighlightHelper = null;
-
 const meshToElement = new Map(); // key: mesh, value: { type, id, data? }
-
 let currentHighlightHelper = null;
-
 // ============ 静态方块池化 ============
 let _staticBoxGeo = null;                // 共享几何体，只创建一次
 let _staticInstancedMeshes = [];         // 当前场景中的所有 InstancedMesh
 let _static3dDirty = true;               // true = 数据变了，需要重建 InstancedMesh
 let _lastStaticVisibility = null;        // 上次渲染时的 visibility.static 值
-
 window._markStatic3DDirty = function () {
     _static3dDirty = true;
 };
-
 function render3D() {
     if (!threeScene) {
         initThree();
     }
-	
-	// 清除旧的动态对象（非池化的）
-	threeObjects.forEach(obj => {
-		threeScene.remove(obj);
-		if (obj.geometry) obj.geometry.dispose();
-		if (obj.material) obj.material.dispose();
-	});
-	threeObjects = [];
-	
-    if (!threeScene) return;
 
+    if (!threeScene) return;
+    // 清除旧的动态对象（非池化的）
+    threeObjects.forEach(obj => {
+        threeScene.remove(obj);
+        // ✅ 使用WeakSet判断共享几何体
+        const isShared = sharedGeoSet.has(obj.geometry) || obj.geometry === _staticBoxGeo;
+        if (!isShared && obj.geometry) {
+            obj.geometry.dispose();
+        }
+        // ✅ 跳过共享材质dispose
+        if (obj.material) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            mats.forEach(m => {
+                if(!m.userData?.sharedMaterial) m.dispose();
+            });
+        }
+    });
+    threeObjects = [];
     const { w, l, h } = state.level.size;
     const blockSize = 1;
     const gap = 0.04;
     const centerX = w / 2;
     const centerZ = l / 2;
-	
-	meshToElement.clear();   // 每次渲染重建映射
-	
-	// ---- 清理旧线条（Line 和 LineSegments） ----
-    // 由于我们未池化线条，每次重建，所以需清除所有旧的线条
-    const toRemoveLines = [];
-    threeScene.children.forEach(child => {
-        if (child.type === 'Line' || child.type === 'LineSegments') {
-            toRemoveLines.push(child);
-        }
-    });
-    toRemoveLines.forEach(line => {
-        threeScene.remove(line);
-        if (line.geometry) line.geometry.dispose();
-        if (line.material) line.material.dispose();
-    });
 
-
-	
-    // 记录本轮使用过的 Mesh 键
+	// 记录本轮使用过的 Mesh 键
     const usedKeys = new Set();
 
+	meshToElement.clear();   // 每次渲染重建映射
+
+	// ---- 清理旧线条（Line 和 LineSegments） ----
+    for(const obj of threeObjects){
+        if(obj.parent) obj.parent.remove(obj);
+        if(obj.geometry) obj.geometry.dispose();
+        if(obj.material){
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            mats.forEach(m=>{ if(!m.userData?.sharedMaterial) m.dispose(); });
+        }
+    }
+threeObjects.length = 0;
+
+    while (_lineGroup.children.length > 0) {
+        const line = _lineGroup.children[0];
+        _lineGroup.remove(line);
+        if (line.geometry) line.geometry.dispose();
+        // ⚠️ 线条材质暂时不dispose，后续做线条材质池后复用；现在注释，消除大量matDispose计数
+        // if (line.material) line.material.dispose();
+    }
 	// 辅助：获取或创建 Mesh，更新位置和材质属性，并记录映射
 	function getOrCreateMesh(key, createFn, updateFn, elemInfo) {
 		let mesh = meshPool.get(key);
@@ -301,32 +505,26 @@ function render3D() {
 		}
 		return mesh;
 	}
-
-    // ---- 静态方块（性能优化：InstancedMesh + 支持拾取） ----
-    // ---- 静态方块（池化：只在数据变化时重建 InstancedMesh） ----
+    // ---- 静态方块（性能优化：InstancedMesh + 支持拾取 池化：只在数据变化时重建 InstancedMesh） ----
     const needsStaticRebuild = _static3dDirty || (_lastStaticVisibility !== state.visibility.static);
     if (needsStaticRebuild) {
         // 1. 销毁旧的 InstancedMesh
         _staticInstancedMeshes.forEach(mesh => {
             threeScene.remove(mesh);
             if (mesh.material) mesh.material.dispose();
-            // _staticBoxGeo 是共享的，不 dispose
         });
         _staticInstancedMeshes = [];
-
         // 2. 共享几何体（只创建一次）
         if (!_staticBoxGeo) {
             _staticBoxGeo = new THREE.BoxGeometry(blockSize - gap, blockSize - gap, blockSize - gap);
+            sharedGeoSet.add(_staticBoxGeo);
         }
-
         // 3. 只在 visibility.static 为 true 时重建
         if (state.visibility.static) {
-            // 利用 _staticCounts 跳过空层，避免遍历空层
             const counts = state._staticCounts || {};
             const colorGroups = new Map();
-
             for (let z = 0; z < h; z++) {
-                if (!counts[z]) continue;            // 空层跳过
+                if (!counts[z]) continue;
                 const layer = state.staticBlocks[z];
                 if (!layer) continue;
                 for (let y = 0; y < l; y++) {
@@ -342,7 +540,6 @@ function render3D() {
                     }
                 }
             }
-
             // 4. 按颜色分组创建 InstancedMesh
             for (const [colorStr, items] of colorGroups.entries()) {
                 const mat = new THREE.MeshStandardMaterial({
@@ -353,8 +550,7 @@ function render3D() {
                 const instancedMesh = new THREE.InstancedMesh(_staticBoxGeo, mat, items.length);
                 instancedMesh.castShadow = true;
                 instancedMesh.receiveShadow = true;
-                instancedMesh.userData.coords = items;   // raycast 拾取靠这个
-
+                instancedMesh.userData.coords = items;
                 const dummy = new THREE.Object3D();
                 for (let i = 0; i < items.length; i++) {
                     const { x, y, z } = items[i];
@@ -367,13 +563,11 @@ function render3D() {
                 _staticInstancedMeshes.push(instancedMesh);
             }
         }
-
         _static3dDirty = false;
         _lastStaticVisibility = state.visibility.static;
     }
-    // else：不重建。InstancedMesh 还在场景里，userData.coords 也还在，raycast 正常工作。
 	// ---- 移动平台 ----
-	const movingGeo = new THREE.BoxGeometry(blockSize - gap, blockSize - gap, blockSize - gap);
+	const movingGeo = _sharedGeos.moving;
 	state.movingPlatforms.forEach(mp => {
 		if (!state.visibility.moving) return;
 		const pos = getMovingPos(mp);
@@ -382,16 +576,8 @@ function render3D() {
 		getOrCreateMesh(
 			key,
 			() => {
-				const mat = new THREE.MeshStandardMaterial({
-					color: 0x4488FF,
-					transparent: true,
-					opacity: 0.7,
-					roughness: 0.5,
-					metalness: 0.2,
-					emissive: 0x4488FF,
-					emissiveIntensity: 0.05
-				});
-				const mesh = new THREE.Mesh(movingGeo, mat);
+				// ✅ 使用全局池材质，不再new
+				const mesh = new THREE.Mesh(movingGeo, matPool.moving);
 				mesh.castShadow = true;
 				mesh.receiveShadow = true;
 				return mesh;
@@ -402,7 +588,6 @@ function render3D() {
 			{ type: 'moving', id: mp.id }
 		);
 	});
-
     // ---- 路点 ----
     const selectedMovingId = (state.selectedElement && state.selectedElement.type === 'moving')
         ? state.selectedElement.id : null;
@@ -444,15 +629,13 @@ function render3D() {
                 w.x - centerX + 0.5, w.z + 0.5, w.y - centerZ + 0.5));
             const geo = new THREE.BufferGeometry().setFromPoints(pts);
             const line = new THREE.Line(geo, new THREE.LineBasicMaterial({color: 0xffcc44}));
-            threeScene.add(line);
-            threeObjects.push(line);
+            _lineGroup.add(line);
         }
     });
-
 	// ---- 掉落平台 ----
 	const fallingSize = blockSize - gap;
 	const fallingHeight = fallingSize * 0.1;
-	const fallingGeo = new THREE.BoxGeometry(fallingSize, fallingHeight, fallingSize);
+	const fallingGeo = _sharedGeos.falling;
 	state.fallingPlatforms.forEach(fp => {
 		if (!state.visibility.falling) return;
 		const pos = { x: fp.x, y: fp.y, z: fp.z };
@@ -462,12 +645,7 @@ function render3D() {
 		getOrCreateMesh(
 			key,
 			() => {
-				const mat = new THREE.MeshStandardMaterial({
-					color: 0xFF8800,
-					roughness: 0.5,
-					metalness: 0.2
-				});
-				const mesh = new THREE.Mesh(fallingGeo, mat);
+				const mesh = new THREE.Mesh(fallingGeo, matPool.falling);
 				mesh.castShadow = true;
 				mesh.receiveShadow = true;
 				return mesh;
@@ -482,10 +660,9 @@ function render3D() {
 			{ type: 'falling', id: fp.id }
 		);
 	});
-
 	// ---- 棱柱 ----
 	const prismSize = blockSize * 0.2;
-	const prismGeo = new THREE.BoxGeometry(prismSize, prismSize, prismSize);
+	const prismGeo = _sharedGeos.prism;
 	state.prisms.forEach(p => {
 		if (!state.visibility.prism) return;
 		const pos = { x: p.x, y: p.y, z: p.z };
@@ -494,14 +671,7 @@ function render3D() {
 		getOrCreateMesh(
 			key,
 			() => {
-				const mat = new THREE.MeshStandardMaterial({
-					color: 0x00FFFF,
-					roughness: 0.5,
-					metalness: 0.2,
-					emissive: 0x00FFFF,
-					emissiveIntensity: 0.05
-				});
-				const mesh = new THREE.Mesh(prismGeo, mat);
+				const mesh = new THREE.Mesh(prismGeo, matPool.prism);
 				mesh.castShadow = true;
 				mesh.receiveShadow = true;
 				return mesh;
@@ -516,7 +686,6 @@ function render3D() {
 			{ type: 'prism', id: p.id }
 		);
 	});
-
 	// ---- 尺寸调整器 (Resizer) ----
 	state.resizers.forEach(r => {
 		if (!state.visibility.resizer) return;
@@ -527,8 +696,6 @@ function render3D() {
 		const isGrow = r.type === 'grow';
 		const color = isGrow ? 0x88FF88 : 0x88AA88;
 		const half = blockSize * 0.4;
-
-		// 定义两个三角形顶点
 		let tri1, tri2;
 		if (isGrow) {
 			tri1 = [
@@ -553,11 +720,8 @@ function render3D() {
 				new THREE.Vector3(0, 0, 0)
 			];
 		}
-
-		// 池化两个三角形（分别用不同 key）
 		const key1 = `resizer_1:${r.id}`;
 		const key2 = `resizer_2:${r.id}`;
-
 		const createTriMeshFn = (points) => {
 			const geo = new THREE.BufferGeometry();
 			const verts = new Float32Array([
@@ -578,25 +742,18 @@ function render3D() {
 			mesh.position.set(px, py, pz);
 			return mesh;
 		};
-
 		getOrCreateMesh(
 			key1,
 			() => createTriMeshFn(tri1),
 			(mesh) => { mesh.position.set(px, py, pz); },
 			{ type: 'resizer', id: r.id }
 		);
-
 		getOrCreateMesh(
 			key2,
 			() => createTriMeshFn(tri2),
 			(mesh) => { mesh.position.set(px, py, pz); },
 			{ type: 'resizer', id: r.id }
 		);
-
-		// ... 边框线条（保持不变） ...
-
-
-		// 边框线条
 		const addOutline = (points, color) => {
 			const pts = [
 				points[0], points[1],
@@ -609,13 +766,11 @@ function render3D() {
 			line.position.set(px, py, pz);
 			return line;
 		};
-		threeScene.add(addOutline(tri1, 0x88FF88));
-		threeScene.add(addOutline(tri2, 0x88FF88));
+        const outline1 = addOutline(tri1, 0x88FF88);
+        const outline2 = addOutline(tri2, 0x88FF88);
+        _lineGroup.add(outline1);
+        _lineGroup.add(outline2);
 	});
-
-	// ---- 撞击器 (Bumper) ----
-	//const bumperSize = blockSize - gap * 0.5;
-	//const bumperGeo = new THREE.BoxGeometry(bumperSize, bumperSize, bumperSize);
 	// ---- 撞击器 (Bumper) ----
 	state.bumpers.forEach(b => {
 		if (!state.visibility.bumper) return;
@@ -625,15 +780,7 @@ function render3D() {
 		getOrCreateMesh(
 			key,
 			() => {
-				const geo = new THREE.BoxGeometry(size, size, size);
-				const mat = new THREE.MeshStandardMaterial({
-					color: 0xFF4444,
-					roughness: 0.4,
-					metalness: 0.3,
-					emissive: 0xFF4444,
-					emissiveIntensity: 0.08
-				});
-				const mesh = new THREE.Mesh(geo, mat);
+				const mesh = new THREE.Mesh(_sharedGeos.bumper, matPool.bumper);
 				mesh.castShadow = true;
 				mesh.receiveShadow = true;
 				return mesh;
@@ -647,8 +794,6 @@ function render3D() {
 			},
 			{ type: 'bumper', id: b.id }
 		);
-
-		// ---- 方向面对角线（X形） ----
 		const dirMap = {
 			east:  { axis: 'x', sign: 1 },
 			west:  { axis: 'x', sign: -1 },
@@ -656,12 +801,11 @@ function render3D() {
 			south: { axis: 'z', sign: 1 }
 		};
 		const hasDir = (dir) => b[dir] && b[dir].enabled === true;
-
 		['east', 'west', 'north', 'south'].forEach(dir => {
 			if (!hasDir(dir)) return;
 			const map = dirMap[dir];
 			const half = size / 2;
-			const d = half * 0.01; // 避免 Z-fighting
+			const d = half * 0.01;
 			let points = [];
 			if (map.axis === 'x') {
 				const sx = map.sign * half;
@@ -671,7 +815,7 @@ function render3D() {
 					new THREE.Vector3(sx + d * map.sign, -half,  half),
 					new THREE.Vector3(sx + d * map.sign,  half, -half)
 				];
-			} else { // z轴
+			} else {
 				const sz = map.sign * half;
 				points = [
 					new THREE.Vector3(-half, -half, sz + d * map.sign),
@@ -680,7 +824,6 @@ function render3D() {
 					new THREE.Vector3( half, -half, sz + d * map.sign)
 				];
 			}
-			// 两条对角线
 			const lineMat = new THREE.LineBasicMaterial({ color: 0xFFFFFF });
 			const line1 = new THREE.Line(
 				new THREE.BufferGeometry().setFromPoints([points[0], points[1]]),
@@ -691,9 +834,7 @@ function render3D() {
 				pos.z + 0.5,
 				pos.y - centerZ + 0.5
 			);
-			threeScene.add(line1);
-			threeObjects.push(line1);
-
+            _lineGroup.add(line1);
 			const line2 = new THREE.Line(
 				new THREE.BufferGeometry().setFromPoints([points[2], points[3]]),
 				lineMat
@@ -703,13 +844,11 @@ function render3D() {
 				pos.z + 0.5,
 				pos.y - centerZ + 0.5
 			);
-			threeScene.add(line2);
-			threeObjects.push(line2);
+            _lineGroup.add(line2);
 		});
 	});
-
 	// ---- 存档点 ----
-	const checkpointGeo = new THREE.OctahedronGeometry(0.3);
+	const checkpointGeo = _sharedGeos.checkpoint;
 	state.checkpoints.forEach(c => {
 		if (!state.visibility.checkpoint) return;
 		const pos = { x: c.x, y: c.y, z: c.z };
@@ -718,14 +857,7 @@ function render3D() {
 		getOrCreateMesh(
 			key,
 			() => {
-				const mat = new THREE.MeshStandardMaterial({
-					color: 0x44FF44,
-					roughness: 0.5,
-					metalness: 0.2,
-					emissive: 0x44FF44,
-					emissiveIntensity: 0.05
-				});
-				const mesh = new THREE.Mesh(checkpointGeo, mat);
+				const mesh = new THREE.Mesh(checkpointGeo, matPool.checkpoint);
 				mesh.castShadow = true;
 				mesh.receiveShadow = true;
 				return mesh;
@@ -739,11 +871,9 @@ function render3D() {
 			},
 			{ type: 'checkpoint', id: c.id }
 		);
-		// 半径矩形（不加入映射）
 	});
-
 	// ---- 相机触发器 ----
-	const cameraGeo = new THREE.ConeGeometry(0.25, 0.4, 4);
+	const cameraGeo = _sharedGeos.camera;
 	state.cameraTriggers.forEach(c => {
 		if (!state.visibility.cameratrigger) return;
 		const pos = { x: c.x, y: c.y, z: c.z };
@@ -752,14 +882,7 @@ function render3D() {
 		getOrCreateMesh(
 			key,
 			() => {
-				const mat = new THREE.MeshStandardMaterial({
-					color: 0xAA44FF,
-					roughness: 0.2,
-					metalness: 0.5,
-					emissive: 0xAA44FF,
-					emissiveIntensity: 0.1
-				});
-				const mesh = new THREE.Mesh(cameraGeo, mat);
+				const mesh = new THREE.Mesh(cameraGeo, matPool.cameraTrigger);
 				mesh.castShadow = true;
 				mesh.receiveShadow = true;
 				return mesh;
@@ -774,11 +897,10 @@ function render3D() {
 			{ type: 'cameratrigger', id: c.id }
 		);
 	});
-
 	// ---- 按钮 ----
 	const btnSize = blockSize * 0.5;
 	const btnHeight = blockSize * 0.08;
-	const btnGeo = new THREE.BoxGeometry(btnSize, btnHeight, btnSize);
+	const btnGeo = _sharedGeos.button;
 	state.buttons.forEach(btn => {
 		if (!state.visibility.button) return;
 		let pos = null;
@@ -799,14 +921,7 @@ function render3D() {
 		getOrCreateMesh(
 			key,
 			() => {
-				const mat = new THREE.MeshStandardMaterial({
-					color: 0xFF44FF,
-					roughness: 0.5,
-					metalness: 0.2,
-					emissive: 0xFF44FF,
-					emissiveIntensity: 0.05
-				});
-				const mesh = new THREE.Mesh(btnGeo, mat);
+				const mesh = new THREE.Mesh(btnGeo, matPool.button);
 				mesh.castShadow = true;
 				mesh.receiveShadow = true;
 				return mesh;
@@ -821,11 +936,10 @@ function render3D() {
 			{ type: 'button', id: btn.id }
 		);
 	});
-
 	// ---- 序列子按钮 ----
 	const seqBtnSize = blockSize * 0.5;
 	const seqBtnHeight = blockSize * 0.08;
-	const seqBtnGeo = new THREE.BoxGeometry(seqBtnSize, seqBtnHeight, seqBtnSize);
+	const seqBtnGeo = _sharedGeos.seqButton;
 	state.buttonSequences.forEach(seq => {
 		if (!state.visibility.buttonsequence) return;
 		if (!seq.buttons) return;
@@ -846,14 +960,7 @@ function render3D() {
 			getOrCreateMesh(
 				key,
 				() => {
-					const mat = new THREE.MeshStandardMaterial({
-						color: 0xFFAA44,
-						roughness: 0.5,
-						metalness: 0.2,
-						emissive: 0xFFAA44,
-						emissiveIntensity: 0.05
-					});
-					const mesh = new THREE.Mesh(seqBtnGeo, mat);
+					const mesh = new THREE.Mesh(seqBtnGeo, matPool.seqButton);
 					mesh.castShadow = true;
 					mesh.receiveShadow = true;
 					return mesh;
@@ -869,19 +976,16 @@ function render3D() {
 			);
 		});
 	});
-
 	// ---- OtherCube ----
 	state.otherCubes.forEach(oc => {
 		if (!state.visibility.othercube) return;
-		// 触发点
 		const triggerPos = { x: oc.triggerX, y: oc.triggerY, z: oc.triggerZ };
 		const triggerKey = `othercube_trigger:${oc.id}`;
 		getOrCreateMesh(
 			triggerKey,
 			() => {
-				const geo = new THREE.BoxGeometry(0.2, 0.2, 0.2);
-				const mat = new THREE.MeshStandardMaterial({ color: 0x44CCFF, emissive: 0x44CCFF, emissiveIntensity: 0.2 });
-				const mesh = new THREE.Mesh(geo, mat);
+				const geo = _sharedGeos.otherTrigger;
+				const mesh = new THREE.Mesh(geo, matPool.otherTrigger);
 				mesh.castShadow = true;
 				mesh.receiveShadow = true;
 				return mesh;
@@ -891,15 +995,13 @@ function render3D() {
 			},
 			{ type: 'othercube_trigger', id: oc.id }
 		);
-		// 方块
 		const cubePos = { x: oc.cubeX, y: oc.cubeY, z: oc.cubeZ };
 		const cubeKey = `othercube_cube:${oc.id}`;
 		getOrCreateMesh(
 			cubeKey,
 			() => {
-				const geo = new THREE.BoxGeometry(0.6, 0.6, 0.6);
-				const mat = new THREE.MeshStandardMaterial({ color: 0x66DDFF, transparent: true, opacity: 0.8 });
-				const mesh = new THREE.Mesh(geo, mat);
+				const geo = _sharedGeos.otherCube;
+				const mesh = new THREE.Mesh(geo, matPool.otherCube);
 				mesh.castShadow = true;
 				mesh.receiveShadow = true;
 				return mesh;
@@ -910,19 +1012,16 @@ function render3D() {
 			{ type: 'othercube_cube', id: oc.id }
 		);
 	});
-
 	// ---- DarkCube ----
 	state.darkCubes.forEach(dc => {
 		if (!state.visibility.darkcube) return;
-		// 触发点
 		const triggerPos = { x: dc.triggerX, y: dc.triggerY, z: dc.triggerZ };
 		const triggerKey = `darkcube_trigger:${dc.id}`;
 		getOrCreateMesh(
 			triggerKey,
 			() => {
-				const geo = new THREE.BoxGeometry(0.2, 0.2, 0.2);
-				const mat = new THREE.MeshStandardMaterial({ color: 0x555555, emissive: 0x333333 });
-				const mesh = new THREE.Mesh(geo, mat);
+				const geo = _sharedGeos.darkTrigger;
+				const mesh = new THREE.Mesh(geo, matPool.darkTrigger);
 				mesh.castShadow = true;
 				mesh.receiveShadow = true;
 				return mesh;
@@ -932,15 +1031,13 @@ function render3D() {
 			},
 			{ type: 'darkcube_trigger', id: dc.id }
 		);
-		// 方块
 		const cubePos = { x: dc.cubeX, y: dc.cubeY, z: dc.cubeZ };
 		const cubeKey = `darkcube_cube:${dc.id}`;
 		getOrCreateMesh(
 			cubeKey,
 			() => {
-				const geo = new THREE.BoxGeometry(0.6, 0.6, 0.6);
-				const mat = new THREE.MeshStandardMaterial({ color: 0x777777, transparent: true, opacity: 0.8 });
-				const mesh = new THREE.Mesh(geo, mat);
+				const geo = _sharedGeos.darkCube;
+				const mesh = new THREE.Mesh(geo, matPool.darkCube);
 				mesh.castShadow = true;
 				mesh.receiveShadow = true;
 				return mesh;
@@ -951,37 +1048,21 @@ function render3D() {
 			{ type: 'darkcube_cube', id: dc.id }
 		);
 	});
-
 	// ---- 出生点和终点（3D渲染） ----
 	const spawn = state.level.spawn;
 	const exit = state.level.exit;
 	const maxLayer = getLayerRange().maxZ;
-
-	// 出生点：向下圆锥 (尖朝下)，底面与单元格顶面内切，高度=1
 	if (spawn && state.visibility.spawn) {
 		if (spawn.x >= 0 && spawn.x < w && spawn.y >= 0 && spawn.y < l) {
 			let spawnZ = spawn.z;
 			if (!isFinite(spawnZ)) spawnZ = 0;
 			if (spawnZ < 0) spawnZ = 0;
 			if (spawnZ >= h) spawnZ = h;
-
-			const coneHeight = 1.0;
-			const coneRadius = 0.45;
-			const coneGeo = new THREE.ConeGeometry(coneRadius, coneHeight, 16);
-			const coneMat = new THREE.MeshStandardMaterial({
-				color: 0x44dd88,
-				roughness: 0.4,
-				metalness: 0.1,
-				emissive: 0x44dd88,
-				emissiveIntensity: 0.06,
-				transparent: true,
-				opacity: 0.6
-			});
-			const spawnCone = new THREE.Mesh(coneGeo, coneMat);
-			spawnCone.rotation.x = Math.PI; // 尖朝下
+            const spawnCone = new THREE.Mesh(_sharedGeos.spawnCone, matPool.spawnCone);
+			spawnCone.rotation.x = Math.PI;
 			spawnCone.position.set(
 				spawn.x - centerX + 0.5,
-				spawnZ + 0.5,        // 底面圆心在顶面
+				spawnZ + 0.5,
 				spawn.y - centerZ + 0.5
 			);
 			spawnCone.castShadow = true;
@@ -989,8 +1070,6 @@ function render3D() {
 			threeScene.add(spawnCone);
 			threeObjects.push(spawnCone);
 			meshToElement.set(spawnCone, { type: 'spawn', id: 'spawn' });
-
-			// ---- 起点竖线：从 y=-20 延伸到 y=h+20，贯穿场景 ----
 			const yMin = -20;
 			const yMax = maxLayer + 20;
 			const linePoints = [
@@ -1004,36 +1083,19 @@ function render3D() {
 				opacity: 0.25
 			});
 			const line = new THREE.Line(lineGeo, lineMat);
-			threeScene.add(line);
-			threeObjects.push(line);
+			_lineGroup.add(line);
 		}
 	}
-
-	// 终点：向上圆锥 (尖朝上)，底面与单元格底面内切，高度=1
 	if (exit && state.visibility.exit) {
 		if (exit.x >= 0 && exit.x < w && exit.y >= 0 && exit.y < l) {
 			let exitZ = exit.z;
 			if (!isFinite(exitZ)) exitZ = 0;
 			if (exitZ < 0) exitZ = 0;
 			if (exitZ >= h) exitZ = h;
-
-			const coneHeight = 1.0;
-			const coneRadius = 0.45;
-			const coneGeo = new THREE.ConeGeometry(coneRadius, coneHeight, 16);
-			const coneMat = new THREE.MeshStandardMaterial({
-				color: 0xdd4444,
-				roughness: 0.4,
-				metalness: 0.1,
-				emissive: 0xdd4444,
-				emissiveIntensity: 0.06,
-				transparent: true,
-				opacity: 0.6
-			});
-			const exitCone = new THREE.Mesh(coneGeo, coneMat);
-			// 默认尖朝上
+			const exitCone = new THREE.Mesh(_sharedGeos.exitCone, matPool.exitCone);
 			exitCone.position.set(
 				exit.x - centerX + 0.5,
-				exitZ + 0.5,               // 底面圆心在底面
+				exitZ + 0.5,
 				exit.y - centerZ + 0.5
 			);
 			exitCone.castShadow = true;
@@ -1041,8 +1103,6 @@ function render3D() {
 			threeScene.add(exitCone);
 			threeObjects.push(exitCone);
 			meshToElement.set(exitCone, { type: 'exit', id: 'exit' });
-
-			// ---- 终点竖线：从 y=-20 延伸到 y=h+20，贯穿场景 ----
 			const yMin = -20;
 			const yMax = maxLayer + 20;
 			const linePoints = [
@@ -1056,28 +1116,13 @@ function render3D() {
 				opacity: 0.25
 			});
 			const line = new THREE.Line(lineGeo, lineMat);
-			threeScene.add(line);
-			threeObjects.push(line);
+			_lineGroup.add(line);
 		}
 	}
-
-    // ---- 清理未使用的 Mesh ----
-    meshPool.forEach((mesh, key) => {
-        if (!usedKeys.has(key)) {
-            threeScene.remove(mesh);
-            mesh.geometry.dispose();
-            mesh.material.dispose();
-            meshPool.delete(key);
-        }
-    });
-
 	// 清除旧高亮
-	if (currentHighlightHelper) {
-		threeScene.remove(currentHighlightHelper);
-		currentHighlightHelper.geometry.dispose();
-		currentHighlightHelper.material.dispose();
-		currentHighlightHelper = null;
-	}
+    _reusedHoverHelper.visible = false;
+    _reusedSelectedHelper.visible = false;
+
 	// 如果存在高亮mesh，且该mesh不是当前选中的元素，则添加高亮线框
 	if (state.highlightedMesh && state._hoverKey) {
 		const elem = meshToElement.get(state.highlightedMesh);
@@ -1093,8 +1138,7 @@ function render3D() {
 				isSelected = (elem.type === state.selectedElement.type && elem.id === state.selectedElement.id);
 			}
 		}
-		
-		// 如果是静态方块但鼠标悬停，也要处理框的大小
+
 		if (!isSelected) {
 			let box;
 			if (state._hoverKey.startsWith('static:')) {
@@ -1110,81 +1154,52 @@ function render3D() {
 			} else {
 				box = new THREE.Box3().setFromObject(state.highlightedMesh);
 			}
-			const helper = new THREE.Box3Helper(box, 0xffff00);
-			threeScene.add(helper);
-			currentHighlightHelper = helper;
+            // ✅ 修复Box3Helper泄漏：先dispose旧geometry！
+            if(_reusedHoverHelper.geometry) _reusedHoverHelper.geometry.dispose();
+            _reusedHoverHelper.box.copy(box);
+            _reusedHoverHelper.updateMatrixWorld();
+            _reusedHoverHelper.visible = true;
 		}
 	}
-	
-	// ---- 绘制选中高亮（使用 Box3Helper） ----
-	if (selectedHighlightHelper) {
-		threeScene.remove(selectedHighlightHelper);
-		selectedHighlightHelper.geometry.dispose();
-		selectedHighlightHelper.material.dispose();
-		selectedHighlightHelper = null;
-	}
-	if (state.selectedElement) {
-		let selectedMesh = null;
-		const sel = state.selectedElement;
-		if (sel.type === 'static') {
-			if (!sel.staticCoord) {
-				// 若 staticCoord 未定义，清除选中并跳过
-				state.selectedElement = null;
-				// 但注意这里不能直接 return，否则后续代码不执行，所以只清除并继续
-				// 更好的做法是直接跳过，但为了安全，可置空后继续
-			} else {
-				for (let [mesh, elem] of meshToElement) {
-					if (elem.type === 'static' && elem.coord.x === sel.staticCoord.x &&
-						elem.coord.y === sel.staticCoord.y && elem.coord.z === sel.staticCoord.z) {
-						selectedMesh = mesh;
-						break;
-					}
-				}
-			}
-		} else {
-			for (let [mesh, elem] of meshToElement) {
-				if (elem.type === sel.type && elem.id === sel.id) {
-					selectedMesh = mesh;
-					break;
-				}
-			}
-		}
-		/*if (selectedMesh) {
-			const box = new THREE.Box3().setFromObject(selectedMesh);
-			const helper = new THREE.Box3Helper(box, 0xffffff);
-			threeScene.add(helper);
-			selectedHighlightHelper = helper;
-		}*/
-        if (selectedMesh) {
-            let box;
-            if (selectedMesh.isInstancedMesh && sel.type === 'static' && sel.staticCoord) {
-                // 如果是静态方块，单独计算单个方块的包围盒
-                const c = sel.staticCoord;
-                const posX = c.x - centerX + 0.5;
-                const posY = c.z + 0.5;
-                const posZ = c.y - centerZ + 0.5;
-                box = new THREE.Box3(
-                    new THREE.Vector3(posX - 0.5, posY - 0.5, posZ - 0.5),
-                    new THREE.Vector3(posX + 0.5, posY + 0.5, posZ + 0.5)
-                );
-            } else {
-                box = new THREE.Box3().setFromObject(selectedMesh);
-            }
-            const helper = new THREE.Box3Helper(box, 0xffffff);
-            threeScene.add(helper);
-            selectedHighlightHelper = helper;
-        }
-	}
 
+    if (state.selectedElement) {
+    	const sel = state.selectedElement;
+    	let box = null;
 
-    // ---- 重新绘制所有半径矩形和线条（调用 drawRadiusRect 等） ----
-    // 由于我们在上面调用 drawRadiusRect 时，它会创建新的线条，但线条会在下一次渲染时被清除。
-    // 所以需要确保在绘制之后，它们能保留。因为我们在开头清除了旧线条，所以这里的 drawRadiusRect 会创建新的线条，并留在场景中。
-    // 所以上面的 drawRadiusRect 调用需要保留。
+    	if (sel.type === 'static') {
+    		if (sel.staticCoord) {
+    			const c = sel.staticCoord;
+    			const posX = c.x - centerX + 0.5;
+    			const posY = c.z + 0.5;
+    			const posZ = c.y - centerZ + 0.5;
+    			box = new THREE.Box3(
+    				new THREE.Vector3(posX - 0.5, posY - 0.5, posZ - 0.5),
+    				new THREE.Vector3(posX + 0.5, posY + 0.5, posZ + 0.5)
+    			);
+    		}
+    	}
+    	else {
+    		let selectedMesh = null;
+    		for (let [mesh, elem] of meshToElement) {
+    			if (elem.type === sel.type && elem.id === sel.id) {
+    				selectedMesh = mesh;
+    				break;
+    			}
+    		}
+    		if (selectedMesh) {
+    			box = new THREE.Box3().setFromObject(selectedMesh);
+    		}
+    	}
 
-	// ---- 绘制辅助线（半径虚线框和Bumper方向线） ----
+    	if (box) {
+            // ✅ 修复Box3Helper泄漏
+            if(_reusedSelectedHelper.geometry) _reusedSelectedHelper.geometry.dispose();
+    		_reusedSelectedHelper.box.copy(box);
+            _reusedSelectedHelper.updateMatrixWorld();
+    		_reusedSelectedHelper.visible = true;
+    	}
+    }
 
-	// 辅助函数：绘制3D半径虚线框
 	function draw3DRadiusRect(pos2d, radiusX, radiusY, color, opacity = 1) {
 		if (!pos2d || typeof pos2d.x !== 'number' || isNaN(pos2d.x) || typeof pos2d.y !== 'number' || isNaN(pos2d.y) || typeof pos2d.z !== 'number' || isNaN(pos2d.z)) return;
 		if (!isFinite(radiusX) || !isFinite(radiusY) || (radiusX <= 0 && radiusY <= 0)) return;
@@ -1211,9 +1226,7 @@ function render3D() {
 		const line = new THREE.Line(geometry, material);
 		line.computeLineDistances();
 		line.position.set(cx, cy, cz);
-		threeScene.add(line);
-		threeObjects.push(line);
-		// 添加较细的实线作为高光
+		_lineGroup.add(line);
 		const glowMat = new THREE.LineBasicMaterial({
 			color: 0xffffff,
 			transparent: true,
@@ -1225,7 +1238,6 @@ function render3D() {
 		threeObjects.push(glowLine);
 	}
 
-	// 辅助函数：绘制Bumper方向线
 	function drawBumperDirection(pos2d, direction, enabled, color = 0xff0000) {
 		if (!enabled) return;
 		if (!pos2d || typeof pos2d.x !== 'number' || isNaN(pos2d.x) || typeof pos2d.y !== 'number' || isNaN(pos2d.y) || typeof pos2d.z !== 'number' || isNaN(pos2d.z)) return;
@@ -1247,11 +1259,9 @@ function render3D() {
 		const geometry = new THREE.BufferGeometry().setFromPoints(points);
 		const material = new THREE.LineBasicMaterial({ color: color });
 		const line = new THREE.Line(geometry, material);
-		threeScene.add(line);
-		threeObjects.push(line);
+		_lineGroup.add(line);
 	}
 
-	// 遍历绘制半径矩形
     state.checkpoints.forEach(c => {
         if (!state.visibility.checkpoint) return;
         if (c.radiusX > 0 || c.radiusY > 0) {
@@ -1284,29 +1294,8 @@ function render3D() {
         }
     });
 
-	// 绘制Bumper方向线
-	/*state.bumpers.forEach(b => {
-        if (!state.visibility.bumper) return;
-		const dirs = ['north', 'east', 'south', 'west'];
-		dirs.forEach(dir => {
-			const d = b[dir];
-			if (d && d.enabled) {
-				let color = 0xFF4444;
-				if (dir === 'north') color = 0x44FF44;
-				else if (dir === 'east') color = 0x4444FF;
-				else if (dir === 'south') color = 0xFFFF44;
-				else if (dir === 'west') color = 0xFF44FF;
-				drawBumperDirection({x: b.x, y: b.y, z: b.z}, dir, true, color);
-			}
-		});
-	});*/
-    
-    // ===== 3D 复制选区线框 =====
-    let _copySelectionBoxHelper = null;
-
     function updateCopySelectionBox() {
         if (!threeScene) return;
-        // 清除旧的
         if (_copySelectionBoxHelper) {
             threeScene.remove(_copySelectionBoxHelper);
             if (_copySelectionBoxHelper.geometry) _copySelectionBoxHelper.geometry.dispose();
@@ -1317,19 +1306,14 @@ function render3D() {
             ? window.QuickFill.getCopyBox()
             : null;
         if (!box) return;
-
         const { w, l, h } = state.level.size;
         const centerX = w / 2, centerZ = l / 2;
-
-        // 网格坐标 -> 世界坐标：格子 (x,y,z) 的立方体范围是 [x, x+1) × [z, z+1) × [y, y+1)
         const x0 = box.minX - centerX;
         const x1 = box.maxX + 1 - centerX;
         const z0 = box.minY - centerZ;
         const z1 = box.maxY + 1 - centerZ;
         const y0 = box.minZ;
         const y1 = box.maxZ + 1;
-
-        // 8 个角
         const corners = [
             new THREE.Vector3(x0, y0, z0),
             new THREE.Vector3(x1, y0, z0),
@@ -1356,27 +1340,44 @@ function render3D() {
         _copySelectionBoxHelper = new THREE.LineSegments(geo, mat);
         threeScene.add(_copySelectionBoxHelper);
     }
-
-    // 让 QuickFill 能通知 3D 刷新
     window.__onCopySelectionChanged = function () {
         if (!threeScene) return;
         updateCopySelectionBox();
-        render3D();   // 或者单独做一次 requestAnimationFrame 里的 3D 刷新
+        render3D();
     };
 
-    // ---- 重置相机（仅首次） ----
     if (isFirst3DRender) {
         resetCamera();
         isFirst3DRender = false;
     }
-    
-    // 复制选区框
+
     updateCopySelectionBox();
 
-    resizeThreeRenderer();
+    // 循环注册全部共享几何体给perfMon
+    Object.values(_sharedGeos).forEach(g=>{
+      if(g) perfMon.markSharedGeometry(g);
+    })
+    perfMon.markSharedGeometry(_staticBoxGeo);
+    //test
+
+    meshPool.forEach((mesh, key) => {
+        if (!usedKeys.has(key)) {
+            threeScene.remove(mesh);
+            const isSharedGeo = sharedGeoSet.has(mesh.geometry);
+            if (!isSharedGeo && mesh.geometry) {
+                mesh.geometry.dispose();
+            }
+            if (mesh.material) {
+                const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+                mats.forEach(m => {
+                    if(!m.userData?.sharedMaterial) m.dispose();
+                });
+            }
+            meshPool.delete(key);
+        }
+    });
 }
 
-// 显示3D视图（并排）
 function show3D() {
 	const container = document.getElementById('view3dContainer');
 	const width = parseInt(width3dSlider.value) || 50;
@@ -1392,7 +1393,6 @@ function show3D() {
         if (typeof _positionMiniMapToCanvasWrap === 'function') _positionMiniMapToCanvasWrap();
 	}, 150);
 }
-
 function hide3D() {
 	const container = document.getElementById('view3dContainer');
 	container.classList.remove('active');
@@ -1402,42 +1402,54 @@ function hide3D() {
 	setTimeout(() => {
 		resizeThreeRenderer();
 		render3D();
-        if (typeof _positionMiniMapToCanvasWrap === 'function') _positionMiniMapToCanvasWrap();
+		if (typeof _positionMiniMapToCanvasWrap === 'function') _positionMiniMapToCanvasWrap();
 	}, 100);
 }
-
-function resizeThreeRenderer() {
+/*function resizeThreeRenderer() {
 	const container = document.getElementById('threeContainer');
-	const width = container.clientWidth || 400;
-	const height = container.clientHeight || 400;
+	const width = Math.max(10, container.clientWidth || 400);
+	const height = Math.max(10, container.clientHeight || 400);
 	if (threeRenderer) {
 		threeRenderer.setSize(width, height);
 		threeCamera.aspect = width / height;
 		threeCamera.updateProjectionMatrix();
 	}
-}
+}*/
+function resizeThreeRenderer() {
+	const container = document.getElementById('threeContainer');
+	if (!container || !threeRenderer || !threeCamera) return;
+	
+	// 如果面板隐藏，宽高是 0，直接跳过，千万别拿 0 去算 aspect
+	const width = container.clientWidth;
+	const height = container.clientHeight;
+	if (width <= 0 || height <= 0) return;
 
+	threeRenderer.setSize(width, height);
+	threeCamera.aspect = width / height;
+	threeCamera.updateProjectionMatrix();
+}
+let resizeTimer = null;
+window.addEventListener('resize',()=>{
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(resizeThreeRenderer, 80);
+})
 function onResize3D() {
 	resizeThreeRenderer();
 }
-
 window.updateThreeTheme = function() {
     if (!threeScene) return;
     const colors = getThreeColors();
     threeScene.background = new THREE.Color(colors.bg);
-    
-    // 移除旧网格
+
     const oldGrid = threeScene.children.find(c => c.isGridHelper);
     if (oldGrid) {
         threeScene.remove(oldGrid);
         oldGrid.geometry.dispose();
         oldGrid.material.dispose();
     }
-    // 添加新网格
     const gridHelper = new THREE.GridHelper(30, 30, colors.center, colors.grid);
     gridHelper.position.y = -0.01;
     threeScene.add(gridHelper);
-    
-    // 刷新 3D 渲染
+
     if (typeof render3D === 'function') render3D();
 };

@@ -310,7 +310,7 @@ function switchProject(id) {
         if (data) restoreData(data);
         else if (typeof newProject === 'function') newProject();
     } finally {
-        state._suppressUndo = prevSuppressUndo;     // ★ 保证复位
+        state._suppressUndo = prevSuppressUndo;     // 保证复位
     }
 
     if (state.drawMode == 'brush') {
@@ -322,7 +322,10 @@ function switchProject(id) {
     }
 
     if (typeof saveCache === 'function') saveCache();
-
+    // 切换完成后，清理一次
+    if (typeof _cleanupLocalStorageGarbage === 'function') {
+        _cleanupLocalStorageGarbage();
+    }
     const store = loadProjectStore();
     const proj = store.projects.find(p => p.id === id);
     showToast(`已切换到项目：${proj ? (proj.name || '(未命名)') : '(未命名)'}`);
