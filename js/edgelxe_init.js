@@ -832,7 +832,15 @@ B 通道（模型高度）
         const rect = canvas.getBoundingClientRect();
         const gridX = Math.floor(((touch.clientX - rect.left) * (_logicalW / rect.width) - PADDING) / PIXEL_SIZE);
         const gridY = Math.floor(((touch.clientY - rect.top) * (_logicalH / rect.height) - PADDING) / PIXEL_SIZE);
-        if (gridX < 0 || gridX >= _currentGridW || gridY < 0 || gridY >= _currentGridH) return;
+        // ★ 新增：更新触摸坐标显示
+        if (gridX < 0 || gridX >= _currentGridW || gridY < 0 || gridY >= _currentGridH) {
+            mouseCoord.textContent = '( -, - )';
+        } else {
+            const realX = currentMinX + gridX;
+            const realY = currentMinY + gridY;
+            mouseCoord.textContent = `(${realX}, ${realY}, ${state.currentLayer})`;
+        }
+        //if (gridX < 0 || gridX >= _currentGridW || gridY < 0 || gridY >= _currentGridH) return;
         const realX = currentMinX + gridX; const realY = currentMinY + gridY;
         if (_lastBrushPos && _lastBrushPos.x === realX && _lastBrushPos.y === realY) return;
         _lastBrushPos = { x: realX, y: realY }; processClickAt(touch.clientX, touch.clientY);
@@ -976,7 +984,7 @@ B 通道（模型高度）
                 <div id="miniMapPanel" style="position: fixed; left: 0; top: 0; background: var(--bg-panel); border: 1px solid var(--border-strong); box-shadow: var(--shadow-modal); z-index: 999; display: flex; flex-direction: column; touch-action: none;">
                     <div id="miniMapHeader" style="padding: 4px 8px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; cursor: move;">
                         <span style="font-size: 11px; font-weight: bold; color: var(--text-dim);">🗺️ 小地图</span>
-                        <span style="font-size: 16px; color: var(--text-faint); cursor:pointer;" onclick="document.getElementById('miniMapBody').style.display = document.getElementById('miniMapBody').style.display === 'none' ? 'flex' : 'none';"> ↕️ </span><!--折叠/展开-->
+                        <span style="font-size: 16px; color: var(--text-faint); cursor:pointer;" onclick="document.getElementById('miniMapBody').style.display = document.getElementById('miniMapBody').style.display === 'none' ? 'flex' : 'none';" data-toggle-minimap> ↕️ </span><!--折叠/展开-->
                     </div>
                     <div id="miniMapBody" style="padding: 8px; display: flex; flex-direction: column; gap: 8px;">
                         <canvas id="miniMapCanvas" width="150" height="150" style="background: #0a0a1a; cursor: crosshair; border: 1px solid var(--border); touch-action: none;"></canvas>
@@ -1042,7 +1050,7 @@ B 通道（模型高度）
             let isDraggingPanel = false, pStartX, pStartY, pStartLeft, pStartTop;
 
             header.addEventListener('pointerdown', (e) => {
-                if (e.target.tagName === 'SPAN' && e.target.textContent === ' ↕️ ') return;// 折叠/展开
+                if (e.target.tagName === 'SPAN' && e.target.closest('[data-toggle-minimap]')) return;// 折叠/展开
                 panel.dataset.userMoved = '1';
                 isDraggingPanel = true;
                 pStartX = e.clientX; pStartY = e.clientY;
@@ -1324,7 +1332,7 @@ B 通道（模型高度）
     const gmBtn = document.getElementById('gameManagerBtn');
     if (gmBtn) gmBtn.addEventListener('click', () => { if (typeof require !== 'undefined') { const { ipcRenderer } = require('electron'); ipcRenderer.send('open-manager'); } else showToast('仅桌面版支持游戏管理器'); });
 
-	fixFormFieldAssociations(document); setInteractionMode('preview'); showToast('Edge 关卡xml编辑器3D 已启动');
+	fixFormFieldAssociations(document); setInteractionMode('preview'); showToast('Edge 关卡编辑器3D 已启动');
 }
 
 document.addEventListener('DOMContentLoaded', init);

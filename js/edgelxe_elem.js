@@ -1425,6 +1425,25 @@ function getElementCoord(type, id) {
             return { x: p.x, y: p.y, z: p.z + 1 };
         }
     }
+    
+    if (type === 'seqbutton') {
+        for (const seq of state.buttonSequences) {
+            const btn = seq.buttons.find(b => b.id === id);
+            if (btn) {
+                if (btn.movingPlatformID) {
+                    const mp = state.movingPlatforms.find(m => m.id === btn.movingPlatformID || m.xmlId === btn.movingPlatformID);
+                    if (mp) {
+                        const p = getMovingPos(mp);
+                        return { x: p.x, y: p.y, z: p.z + 1 }; // 按钮贴在移动平台顶部
+                    }
+                } else if (btn.position) {
+                    return { x: btn.position.x, y: btn.position.y, z: btn.position.z };
+                }
+            }
+        }
+        return null;
+    }
+    
     if (elem.x !== undefined && elem.y !== undefined && elem.z !== undefined) {
         return { x: elem.x, y: elem.y, z: elem.z };
     }
@@ -1476,8 +1495,9 @@ function deleteElement(type, id) {
 		buttonsequence: state.buttonSequences
 	};
 	let targetArr = null;
-	if (type === 'othercube_trigger' || type === 'othercube_cube') targetArr = state.otherCubes;
-	else if (type === 'darkcube_trigger' || type === 'darkcube_cube') targetArr = state.darkCubes;
+    let actualType = type;
+	if (type === 'othercube_trigger' || type === 'othercube_cube') {targetArr = state.otherCubes; actualType = 'othercube';}
+else if (type === 'darkcube_trigger' || type === 'darkcube_cube') {targetArr = state.darkCubes; actualType = 'darkcube';}
 	else targetArr = arrays[type];
 
 	let deleted = false;
@@ -1521,7 +1541,7 @@ function deleteElement(type, id) {
             effects.forEach(e => { e.after = _cloneDeep(e.target); });
 
             // ★ 记录（_recordRemove 里会 splice + 更新索引 + 刷新 effects 的索引）
-            _recordRemove(type, targetArr, elemToDelete, effects);
+            _recordRemove(actualType, targetArr, elemToDelete, effects);
             deleted = true;
         }
     }

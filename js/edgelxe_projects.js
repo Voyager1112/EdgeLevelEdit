@@ -295,7 +295,7 @@ function createProject(name, data) {
     return id;
 }
 
-function switchProject(id) {
+/*function switchProject(id) {
     if (!id) return;
     if (id === getCurrentProjectId()) return;
 
@@ -326,6 +326,51 @@ function switchProject(id) {
     if (typeof _cleanupLocalStorageGarbage === 'function') {
         _cleanupLocalStorageGarbage();
     }
+    const store = loadProjectStore();
+    const proj = store.projects.find(p => p.id === id);
+    showToast(`已切换到项目：${proj ? (proj.name || '(未命名)') : '(未命名)'}`);
+}*/
+function switchProject(id) {
+    if (!id) return;
+    if (id === getCurrentProjectId()) return;
+
+    // 1. 强制解除大项目限制，确保切换前能把旧数据强行尝试存下来
+    const wasLarge = state._isLargeProject;
+    state._isLargeProject = false; 
+    saveCurrentToProject(); 
+    
+    // 2. 切换 ID 前彻底清空当前的内存状态（防止残留）
+    state._suppressUndo = true;
+    state._undoStack = [];
+    state._redoStack = [];
+
+    // 3. 切换并导入新数据
+    setCurrentProjectId(id);
+    
+    // 切换后默认重置大项目标志，新项目重新开始
+    state._isLargeProject = false; 
+
+    const data = loadProjectData(id);
+    
+    // 4. 无论如何，先把内存清空为默认状态
+    if (typeof newProject === 'function') {
+        newProject(); 
+    }
+    
+    // 5. 然后再把 B 的数据盖上去
+    if (data) {
+        restoreData(data);
+    }
+
+    // 6. 恢复环境，存下新项目的数据
+    state._suppressUndo = false;
+    if (typeof saveCache === 'function') saveCache();
+
+    // 7. 清理历史遗留垃圾
+    if (typeof _cleanupLocalStorageGarbage === 'function') {
+        _cleanupLocalStorageGarbage();
+    }
+
     const store = loadProjectStore();
     const proj = store.projects.find(p => p.id === id);
     showToast(`已切换到项目：${proj ? (proj.name || '(未命名)') : '(未命名)'}`);

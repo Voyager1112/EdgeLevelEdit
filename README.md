@@ -74,6 +74,14 @@ npm start
 npm run build
 ```
 
+###数据位置
+程序数据全部保存于(main.js目录)/node_modules/electron/dist/electron.exe或构建后程序(EdgeLevelEdit.exe)的同目录下。
+
+关卡项目数据
+(exe目录)/EdgeEditor_Data
+
+其他数据(包括关卡管理器中记录的游戏路径)
+(exe目录)/Editor_Data
 
 
 

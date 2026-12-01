@@ -114,7 +114,7 @@ function doRealSaveCache() {
 }
 
 // ★ 触发大项目模式的函数
-function triggerLargeProjectMode() {
+/*function triggerLargeProjectMode() {
     if (state._isLargeProject) return;
     
     state._isLargeProject = true;
@@ -122,7 +122,7 @@ function triggerLargeProjectMode() {
     localStorage.removeItem(CACHE_KEY);
     /*if (window.PM) {
         localStorage.removeItem('edge_proj_data_' + window.PM.getCurrentProjectId());
-    }*/
+    }*//*
     
     if (localStorage.getItem(CACHE_V3_META)) {
         try { localStorage.removeItem(CACHE_KEY); } catch (_) {}
@@ -146,8 +146,69 @@ function triggerLargeProjectMode() {
     }
     
     showToast('⚠️ 关卡超出浏览器存储上限，本次编辑将不会自动保存，请务必导出！');
-}
+}*/
+function triggerLargeProjectMode() {
+    if (state._isLargeProject) return;
+    state._isLargeProject = true;
 
+    // 尝试清理旧版大 key，腾一点空间
+    if (localStorage.getItem(CACHE_V3_META)) {
+        try { localStorage.removeItem(CACHE_KEY); } catch (_) {}
+    }
+
+    // 红条提示
+    if (!document.getElementById('largeProjectWarning')) {
+        const warnEl = document.createElement('div');
+        warnEl.id = 'largeProjectWarning';
+        warnEl.style.cssText = `
+            position: fixed; bottom: 0; left: 0; width: 100%; z-index: 99999;
+            background: #a03030; color: #fff; text-align: center;
+            padding: 8px; font-weight: bold; font-size: 13px;
+            box-shadow: 0 -2px 10px rgba(0,0,0,0.5);
+            display: flex; justify-content: center; align-items: center; gap: 12px;
+        `;
+        warnEl.innerHTML = `
+            <span>⚠️ 当前关卡过大，超出浏览器存储上限。请导出备份，否则刷新将丢失数据！</span>
+            <button onclick="document.getElementById('largeProjectWarning').remove()" style="background:#fff; color:#a03030; border:none; padding:2px 8px; border-radius:3px; cursor:pointer; font-size:12px; font-weight:bold;">关闭</button>
+        `;
+        document.body.appendChild(warnEl);
+    }
+    showToast('⚠️ 关卡超出浏览器存储上限，本次编辑将不会自动保存！');
+
+    // ★ 核心保护：延迟 500ms 后弹窗引导用户安全着陆
+    setTimeout(() => {
+        if (confirm('⚠️ 存储空间已满，继续编辑可能丢失！\n\n是否立即新建一个「空项目」并切过去？\n（同时当前大项目数据会被保留在内存中，你可以等会再切回来导出）')) {
+            if (window.PM && window.PM.createProject && window.PM.setCurrentProjectId) {
+                // 1. 强行把当前数据存进旧项目（虽然会失败，但内存里的引用还在）
+                if (window.PM.sync) window.PM.sync();
+                
+                // 2. 新建一个空项目并切过去（空项目极小，可以正常保存，能释放 localStorage 空间）
+                const n = '大项目备份_' + Date.now();
+                const pid = window.PM.createProject(n);
+                window.PM.setCurrentProjectId(pid);
+                
+                // 3. 清空当前编辑器状态（释放内存）
+                if (typeof newProject === 'function') newProject();
+                
+                // 4. 清空标志位并保存空项目
+                state._isLargeProject = false;
+                const warn = document.getElementById('largeProjectWarning');
+                if (warn) warn.remove();
+                if (typeof saveCache === 'function') saveCache();
+                if (window.PM.sync) window.PM.sync();
+                
+                showToast('✅ 已切换至空项目，原大项目已安全释放。刷新后你将丢失原大项目，但空项目完好。');
+                
+                // 5. 引导导出
+                setTimeout(() => {
+                    if (confirm('原大项目已无法自动保存。如果你想保留它，请在切回它之后手动点击「导出ZIP」。')) {
+                        // 这里可以留空，用户知道怎么做了。
+                    }
+                }, 100);
+            }
+        }
+    }, 500);
+}
 /*function refreshElemList() {
     if (!window._pendingElemListRefresh) {
         window._pendingElemListRefresh = true;

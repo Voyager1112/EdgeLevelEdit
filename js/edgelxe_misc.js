@@ -688,15 +688,22 @@ function placeSequenceButton(x, y, z) {
 		return;
 	}
 	if (!parent.buttons) parent.buttons = [];
-	const internalId = generateInternalId('SB');
-	const autoName = document.getElementById('autoNameCheck').checked;
-	parent.buttons.push({
+	
+    const before = _cloneDeep(parent); // ★ 记录修改前
+    const internalId = generateInternalId('SB');
+	//const autoName = document.getElementById('autoNameCheck').checked;
+	const autoName = document.getElementById('autoNameCheck')?.checked ?? state.autoName;
+    parent.buttons.push({
 		id: internalId,
 		xmlId: autoName ? generateUniqueXmlId(internalId) : '',
 		visible: true,
 		position: { x, y, z },
 		movingPlatformID: ''
 	});
+    
+    // ★ 核心：触发按钮序列的脏标记、索引刷新和撤销记录
+    _recordSet('buttonSequence', parent, before);
+    
 	updatePanel();
 	updateElemList();
 	requestRender();
@@ -824,37 +831,52 @@ function updateSeqButtonProp(seqId, idx, key, val) {
 }
 
 function unbindSeqButton(seqId, btnId) {
-	const seq = state.buttonSequences.find(b => b.id === seqId);
-	if (!seq) return;
-	const idx = seq.buttons.findIndex(b => b.id === btnId);
-	if (idx === -1) return;
-	const btn = seq.buttons[idx];
-	// 从序列移除
-	seq.buttons.splice(idx, 1);
-	// 创建独立按钮
-	const newBtn = {
-		id: btn.id,
-		xmlId: btn.xmlId || '',
-		x: btn.position ? btn.position.x : 0,
-		y: btn.position ? btn.position.y : 0,
-		z: btn.position ? btn.position.z : 0,
-		visible: btn.visible !== undefined ? btn.visible : true,
-		disableCount: 0,
-		mode: 'StayDown',
-		movingPlatformID: btn.movingPlatformID || '',
-		affectMoving: '',
-		affectBumpers: '',
-		triggerAchievements: '',
-		affectButtons: ''
-	};
-	state.buttons.push(newBtn);
-	// 更新选中状态为这个新按钮
-	state.selectedElement = { type: 'button', id: newBtn.id };
-	updatePanel();
-	updateElemList();
-	requestRender();
-	uniInterface();
-	showToast('已解绑为普通按钮');
+    const seq = state.buttonSequences.find(b => b.id === seqId);
+    if (!seq) return;
+    const idx = seq.buttons.findIndex(b => b.id === btnId);
+    if (idx === -1) return;
+    const btn = seq.buttons[idx];
+
+    // ★ 记录序列修改前快照
+    const seqBefore = _cloneDeep(seq);
+    
+    // 从序列移除（暂不记录，马上统一记录）
+    seq.buttons.splice(idx, 1);
+    
+    // 创建独立按钮
+    const newBtn = {
+        id: btn.id,
+        xmlId: btn.xmlId || '',
+        x: btn.position ? btn.position.x : 0,
+        y: btn.position ? btn.position.y : 0,
+        z: btn.position ? btn.position.z : 0,
+        visible: btn.visible !== undefined ? btn.visible : true,
+        disableCount: 0,
+        mode: 'StayDown',
+        movingPlatformID: btn.movingPlatformID || '',
+        affectMoving: '',
+        affectBumpers: '',
+        triggerAchievements: '',
+        affectButtons: ''
+    };
+    state.buttons.push(newBtn);
+
+    // ★ 核心修复：将删除子按钮和添加普通按钮合并为一条批量记录
+    _beginBatch();
+    try {
+        _recordSet('buttonSequence', seq, seqBefore);       // 记录序列少了一个子按钮
+        _recordAdd('button', state.buttons, newBtn);        // 记录新增普通按钮
+    } finally {
+        _endBatch();
+    }
+
+    // 更新选中状态为这个新按钮
+    state.selectedElement = { type: 'button', id: newBtn.id };
+    updatePanel();
+    updateElemList();
+    requestRender();
+    uniInterface();
+    showToast('已解绑为普通按钮');
 }
 
 function activateSeqTool(seqId) {
@@ -933,7 +955,7 @@ function getStaticCoord(x, y, z) {
     return null;
 }
 
-function onPointerMove(event) {
+/*function onPointerMove(event) {
     
     // ★ 防御性初始化，防止 pointer 为 null 报错
     if (typeof pointer === 'undefined' || !pointer) {
@@ -990,6 +1012,100 @@ function onPointerMove(event) {
             render3D();
         }
     }
+}*/
+function onPointerMove(event) {
+    // ★ 防御性初始化，防止 pointer 为 null 报错
+    if (typeof pointer === 'undefined' || !pointer) {
+        if (typeof ensureRaycasterReady === 'function' && !ensureRaycasterReady()) return;
+        if (!pointer) pointer = new THREE.Vector2();
+    }
+    if (!threeContainer || !threeCamera) return;
+
+    const rect = threeContainer.getBoundingClientRect();
+    pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+
+    if (state.interactionMode === 'preview') {
+        // 预览模式清空hover
+        if(state._hoverKey){
+            state._hoverKey = null;
+            state.highlightedMesh = null;
+            updateHoverHelperOnly(null);
+        }
+        return;
+    }
+
+    raycaster.setFromCamera(pointer, threeCamera);
+
+    let meshes = [];
+    Object.values(_dynamicInstancedMeshes).forEach(im => meshes.push(im));
+    _staticInstancedMeshes.forEach(im => meshes.push(im));
+    
+    // ★ 加上普通 Mesh（路点、Resizer 等）
+    if (typeof meshPool !== 'undefined') {
+        meshes.push(...meshPool.values());
+    }
+
+    const intersects = raycaster.intersectObjects(meshes, true); // ★ 开启 true 递归
+    if (intersects.length > 0) {
+        const hit = intersects[0];
+        const hitMesh = hit.object;
+
+        let highlightKey = null;
+        let actualMesh = hitMesh;
+        
+        // 向上寻找挂载了 elemInfo 的父节点（兼容 Group）
+        while (actualMesh && !meshToElement.has(actualMesh) && !actualMesh.isInstancedMesh) {
+            actualMesh = actualMesh.parent;
+        }
+
+        if (actualMesh && actualMesh.isInstancedMesh && hit.instanceId !== undefined) {
+            if (actualMesh.userData.coords) {
+                const item = actualMesh.userData.coords[hit.instanceId];
+                highlightKey = `static:${item.x},${item.y},${item.z}`;
+            } else if (actualMesh.userData.elements) {
+                const item = actualMesh.userData.elements[hit.instanceId];
+                highlightKey = `${item.data.type}:${item.data.id}`;
+            }
+        } /*else if (actualMesh) {
+            const elem = meshToElement.get(actualMesh);
+            if (elem) {
+                if (elem.type === 'static') {
+                    highlightKey = `static:${elem.coord.x},${elem.coord.y},${elem.coord.z}`;
+                } else {
+                    highlightKey = `${elem.type}:${elem.id}`;
+                }
+            }
+        }*/
+        else {
+            // ★ 修复：向上查找实际绑定了 meshToElement 的父级 Group
+            let parent = hitMesh;
+            while (parent && !meshToElement.has(parent) && !parent.isInstancedMesh) {
+                parent = parent.parent;
+            }
+            const elem = parent ? meshToElement.get(parent) : null;
+            if (elem) {
+                if (elem.type === 'static') {
+                    highlightKey = `static:${elem.coord.x},${elem.coord.y},${elem.coord.z}`;
+                } else {
+                    highlightKey = `${elem.type}:${elem.id}`;
+                }
+            }
+        }
+
+        if (state._hoverKey !== highlightKey) {
+            state._hoverKey = highlightKey;
+            state.highlightedMesh = actualMesh || hitMesh;
+            updateHoverHelperOnly(highlightKey, state.highlightedMesh, hit.instanceId);
+        }
+    } else {
+        if (state._hoverKey) {
+            state._hoverKey = null;
+            state.highlightedMesh = null;
+            // 无物体，隐藏hover框
+            updateHoverHelperOnly(null, null);
+        }
+    }
 }
 
 let mouseDownButton = -1; // 记录按下的键
@@ -1002,6 +1118,275 @@ function onPointerDown(event) {
 }
 
 function onPointerUp(event) {
+    const dx = event.clientX - mouseDownPos.x;
+    const dy = event.clientY - mouseDownPos.y;
+    const dist = Math.sqrt(dx*dx + dy*dy);
+    if (dist > 5) { isDragging = true; return; }
+    if (isDragging) return;
+
+    // 辅助：用当前位置重新 raycast
+    function pickElementAtCurrentPos() {
+        if (!pointer) pointer = new THREE.Vector2();
+        const rect = threeContainer.getBoundingClientRect();
+        pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, threeCamera);
+        
+        let meshes = [];
+        Object.values(_dynamicInstancedMeshes).forEach(im => meshes.push(im));
+        _staticInstancedMeshes.forEach(im => meshes.push(im));
+        if (typeof meshPool !== 'undefined') meshes.push(...meshPool.values());
+
+        const intersects = raycaster.intersectObjects(meshes, true);
+        if (intersects.length === 0) return null;
+        
+        const hit = intersects[0];
+        const hitMesh = hit.object;
+        
+        let actualMesh = hitMesh;
+        while (actualMesh && !meshToElement.has(actualMesh) && !actualMesh.isInstancedMesh) {
+            actualMesh = actualMesh.parent;
+        }
+
+        if (actualMesh && actualMesh.isInstancedMesh && hit.instanceId !== undefined) {
+            if (actualMesh.userData.coords) {
+                const item = actualMesh.userData.coords[hit.instanceId];
+                return { elem: { type: 'static', coord: { x: item.x, y: item.y, z: item.z } }, mesh: actualMesh, instanceId: hit.instanceId, intersectPoint: hit.point };
+            } else if (actualMesh.userData.elements) {
+                const item = actualMesh.userData.elements[hit.instanceId];
+                return { elem: item.data, mesh: actualMesh, instanceId: hit.instanceId, instancePos: { x: item.x, y: item.y, z: item.z }, intersectPoint: hit.point };
+            }
+        } else if (actualMesh) {
+            // ★ 修复：parent 未定义，改用 actualMesh
+            const elem = meshToElement.get(actualMesh);
+            return elem ? { elem, mesh: actualMesh, intersectPoint: hit.point } : null;
+        }
+        return null;
+    }
+    
+    // ---- 右键删除（编辑模式） ----
+    if (event.button === 2 && state.interactionMode === 'edit') {
+        const hit = pickElementAtCurrentPos();
+        if (hit) {
+            const { elem } = hit;
+            if (elem.type === 'static') {
+                const { x, y, z } = elem.coord;
+                removeStatic(x, y, z);
+            } else if (elem.type === 'waypoint') {
+                const [movingId, idxStr] = elem.id.split(':');
+                const idx = parseInt(idxStr, 10);
+                const m = state.movingPlatforms.find(p => p.id === movingId);
+                if (m && m.waypoints && idx > 0 && idx < m.waypoints.length) {
+                    m.waypoints.splice(idx, 1);
+                    state.selectedWaypoint = null;
+                    uniInterface(); updatePanel(); showToast('已删除路点');
+                } else {
+                    showToast('起点无法直接删除');
+                }
+            } else {
+                deleteElement(elem.type, elem.id);
+            }
+            render3D();
+        }
+        return;
+    }
+
+    // ---- 左键点击 ----
+    if (event.button === 0) {
+        // 快速填充记录
+        if (window.QuickFill && window.QuickFill.isRecording && window.QuickFill.isRecording()) {
+            const hit = pickElementAtCurrentPos();
+            if (hit) {
+                const { elem } = hit;
+                let coord = null;
+                if (elem.type === 'static' && elem.coord) {
+                    coord = elem.coord;
+                } else if (elem.id) {
+                    coord = getElementCoord(elem.type, elem.id);
+                }
+                if (coord) window.QuickFill.recordAt(coord.x, coord.y, coord.z);
+            }
+            return;
+        }
+
+        // 橡皮擦模式
+        if (state.currentTool === 'eraser' && state.interactionMode === 'edit') {
+            const hit = pickElementAtCurrentPos();
+            if (hit) {
+                const { elem } = hit;
+                if (elem.type === 'static') {
+                    const { x, y, z } = elem.coord;
+                    removeStatic(x, y, z);
+                } else if (elem.type === 'waypoint') {
+                    // ★ 新增：橡皮擦删除路点
+                    const [movingId, idxStr] = elem.id.split(':');
+                    const idx = parseInt(idxStr, 10);
+                    const m = state.movingPlatforms.find(p => p.id === movingId);
+                    if (m && m.waypoints && idx > 0 && idx < m.waypoints.length) {
+                        m.waypoints.splice(idx, 1);
+                        state.selectedWaypoint = null;
+                        uniInterface();
+                        updatePanel();
+                        showToast('已删除路点');
+                    } else {
+                        showToast('起点无法直接删除');
+                    }
+                } else {
+                    deleteElement(elem.type, elem.id);
+                }
+                render3D();
+            }
+            return;
+        }
+        
+        // 选择 / 编辑
+        if (state.interactionMode === 'select') {
+            const hit = pickElementAtCurrentPos();
+            if (hit) {
+                const { elem, mesh } = hit;
+                if (elem.type === 'static') {
+                    selectStatic(elem.coord.x, elem.coord.y, elem.coord.z);
+                } else if (elem.type === 'waypoint') {
+                    const [movingId, idxStr] = elem.id.split(':');
+                    state.selectedWaypoint = { movingId, idx: parseInt(idxStr, 10) };
+                    showToast(`选中路点 #${idxStr}`);
+                    render3D();
+                    return;
+                } else {
+                    selectElement(elem.type, elem.id); // 选中移动平台、按钮等
+                }
+                state.selected3D = elem;
+                state.highlightedMesh = mesh;
+            }
+        } else if (state.interactionMode === 'edit') {
+            const hit = pickElementAtCurrentPos();
+            if (!hit || !hit.intersectPoint) return;
+
+            const p = hit.intersectPoint.clone();
+            const { w, l } = state.level.size;
+
+            let baseX, baseY, baseZ;
+            
+            if (hit.elem.type === 'static') {
+                const c = hit.elem.coord;
+                baseX = c.x; baseY = c.y; baseZ = c.z;
+            } else if (hit.elem.type === 'waypoint') {
+                const [movingId, idxStr] = hit.elem.id.split(':');
+                const m = state.movingPlatforms.find(p => p.id === movingId);
+                if (!m || !m.waypoints) return;
+                const wp = m.waypoints[parseInt(idxStr, 10)];
+                if (!wp) return;
+                baseX = wp.x; baseY = wp.y; baseZ = wp.z;
+            } else if (hit.elem.type === 'othercube_trigger' || hit.elem.type === 'othercube_cube') {
+                const oc = state.otherCubes.find(o => o.id === hit.elem.id);
+                if (!oc) return;
+                if (hit.elem.type === 'othercube_trigger') {
+                    baseX = oc.triggerX; baseY = oc.triggerY; baseZ = oc.triggerZ;
+                } else {
+                    baseX = oc.cubeX; baseY = oc.cubeY; baseZ = oc.cubeZ;
+                }
+            } else if (hit.elem.type === 'darkcube_trigger' || hit.elem.type === 'darkcube_cube') {
+                const dc = state.darkCubes.find(d => d.id === hit.elem.id);
+                if (!dc) return;
+                if (hit.elem.type === 'darkcube_trigger') {
+                    baseX = dc.triggerX; baseY = dc.triggerY; baseZ = dc.triggerZ;
+                } else {
+                    baseX = dc.cubeX; baseY = dc.cubeY; baseZ = dc.cubeZ;
+                }
+            } else if (hit.elem.type === 'seqbutton') {
+                let found = false;
+                for (const seq of state.buttonSequences) {
+                    const sb = (seq.buttons || []).find(b => b.id === hit.elem.id);
+                    if (sb) {
+                        if (sb.movingPlatformID) {
+                            const mp = state.movingPlatforms.find(m => m.id === sb.movingPlatformID || m.xmlId === sb.movingPlatformID);
+                            if (mp) {
+                                const mpPos = getMovingPos(mp);
+                                baseX = mpPos.x; baseY = mpPos.y; baseZ = mpPos.z + 1;
+                            } else if (sb.position) {
+                                baseX = sb.position.x; baseY = sb.position.y; baseZ = sb.position.z;
+                            }
+                        } else if (sb.position) {
+                            baseX = sb.position.x; baseY = sb.position.y; baseZ = sb.position.z;
+                        }
+                        found = true; break;
+                    }
+                }
+                if (!found || baseX === undefined) return;
+            } else {
+                const c = getElementCoord(hit.elem.type, hit.elem.id);
+                if (!c) return;
+                baseX = c.x; baseY = c.y; baseZ = c.z;
+            }
+
+            let nx, ny, nz;
+
+            // ★ 修复：动态元素的 InstancedMesh 必须用实例坐标计算相对面
+            if (hit.mesh.isInstancedMesh && hit.instancePos) {
+                const geo = hit.mesh.geometry;
+                if (!geo.boundingBox) geo.computeBoundingBox();
+                const bbox = geo.boundingBox;
+                const center = new THREE.Vector3(hit.instancePos.x, hit.instancePos.y, hit.instancePos.z);
+                const size = new THREE.Vector3(
+                    bbox.max.x - bbox.min.x,
+                    bbox.max.y - bbox.min.y,
+                    bbox.max.z - bbox.min.z
+                );
+                nx = (p.x - center.x) / (size.x / 2 || 0.5);
+                ny = (p.y - center.y) / (size.y / 2 || 0.5);
+                nz = (p.z - center.z) / (size.z / 2 || 0.5);
+            } else if (hit.elem.type === 'static') {
+                // 静态方块标准判定
+                const cx = baseX - w / 2 + 0.5;
+                const cy = baseZ + 0.5;
+                const cz = baseY - l / 2 + 0.5;
+                nx = p.x - cx;
+                ny = p.y - cy;
+                nz = p.z - cz;
+            } else {
+                // 传统单 Mesh
+                const bbox = new THREE.Box3().setFromObject(hit.mesh);
+                const center = new THREE.Vector3();
+                bbox.getCenter(center);
+                const size = new THREE.Vector3();
+                bbox.getSize(size);
+                nx = (p.x - center.x) / (size.x / 2 || 1);
+                ny = (p.y - center.y) / (size.y / 2 || 1);
+                nz = (p.z - center.z) / (size.z / 2 || 1);
+            }
+
+            const absX = Math.abs(nx);
+            const absY = Math.abs(ny);
+            const absZ = Math.abs(nz);
+
+            let offsetX = 0, offsetY = 0, offsetZ = 0;
+
+            if (absX >= absY && absX >= absZ) {
+                offsetX = nx > 0 ? 1 : -1;
+            } else if (absY >= absX && absY >= absZ) {
+                offsetZ = ny > 0 ? 1 : -1;
+            } else {
+                offsetY = nz > 0 ? 1 : -1;
+            }
+
+            const targetX = baseX + offsetX;
+            const targetY = baseY + offsetY;
+            const targetZ = baseZ + offsetZ;
+
+            // 修复：如果是放置静态方块，且目标位置已经有方块，直接提示并返回，不要执行 toggle
+            if (state.currentTool === 'static') {
+                const layer = state.staticBlocks[targetZ];
+                if (layer && layer[targetY] && layer[targetY][targetX]) {
+                    showToast('该位置已有静态方块');
+                    return;
+                }
+            }
+
+            placeElementAt(state.currentTool, targetX, targetY, targetZ);
+        }
+    }
+}
+/*function onPointerUp(event) {
     const dx = event.clientX - mouseDownPos.x;
     const dy = event.clientY - mouseDownPos.y;
     const dist = Math.sqrt(dx*dx + dy*dy);
@@ -1252,7 +1637,7 @@ function onPointerUp(event) {
             placeElementAt(state.currentTool, targetX, targetY, targetZ);
         }
     }
-}
+}*/
 
 function handleSelectClick(event) {
 	if (!state.highlightedMesh) return;

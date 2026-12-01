@@ -10,7 +10,7 @@
     <script src="./js/online/jszip.min.js"></script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Edge 关卡编辑器3D 1.7</title><!--16.5-->
+    <title>Edge 关卡编辑器3D 1.7.1</title><!--16.10-->
     <link rel="icon" type="image/png" sizes="32x32" href="./misc/favicon.png">
     <link rel="apple-touch-icon" href="./misc/favicon.png">
     <style>
@@ -1224,6 +1224,54 @@ html.dark .panel .waypoint-item .wp-label{ color: #e0b050; }
     .toolbar button, .toolbar a{ padding: 0 7px; font-size: 11px; }
     .zoom-bar input[type="range"]{ width: 90px; }
 }
+
+/* ===================================================================
+   3D性能监控
+   =================================================================== */
+.perf-panel-wrap {
+  display: inline-block;
+  position: relative;
+  margin-left: 10px;
+}
+
+.perf-panel {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 6px;
+  background: rgba(12, 16, 24, 0.88);
+  color: #eef2f7;
+  font-size: 12px;
+  font-family: Consolas, "Segoe UI", monospace;
+  padding: 10px 12px;
+  border-radius: 8px;
+  white-space: nowrap;
+  z-index: 20;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(6px);
+}
+
+.perf-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 3px 0;
+}
+
+.perf-label {
+  color: #b8c2cc;
+}
+
+.perf-value {
+  color: #76d6ff;
+  font-weight: 600;
+}
+
+#perfToggleBtn {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
     </style>
 </head>
 <body>
@@ -1397,6 +1445,77 @@ html.dark .panel .waypoint-item .wp-label{ color: #e0b050; }
             <button id="viewTopBtn">俯</button>
             <button id="viewSideBtn">侧</button>
             <label>缩放 <input type="number" id="cameraDistInput" value="15" min="0.1" step="0.1"></label>
+            <!--性能面板-->
+            <div class="perf-panel-wrap">
+              <button id="perfToggleBtn">性能面板</button>
+              <div class="perf-panel" id="perfPanel" style="display: none;">
+                <div class="perf-row">
+                  <span class="perf-label">版本</span>
+                  <span class="perf-value" id="perfVersion">unknown</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">FPS</span>
+                  <span class="perf-value" id="perfFps">0</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">帧耗时</span>
+                  <span class="perf-value" id="perfFrameTime">0.00 ms</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">JS 耗时</span>
+                  <span class="perf-value" id="perfJsTime">0.00 ms</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">Mesh(共享几何)</span>
+                  <span class="perf-value" id="perfMeshShared">0</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">Mesh(自有几何)</span>
+                  <span class="perf-value" id="perfMeshOwn">0</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">Line</span>
+                  <span class="perf-value" id="perfLine">0</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">LineSegments</span>
+                  <span class="perf-value" id="perfLineSeg">0</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">Helper</span>
+                  <span class="perf-value" id="perfHelper">0</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">geo dispose</span>
+                  <span class="perf-value" id="perfGeoDispose">0</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">mat dispose</span>
+                  <span class="perf-value" id="perfMatDispose">0</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">场景对象</span>
+                  <span class="perf-value" id="perfSceneObjs">0</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">几何体</span>
+                  <span class="perf-value" id="perfGeos">0</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">材质</span>
+                  <span class="perf-value" id="perfMats">0</span>
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">堆内存</span>
+                  <span class="perf-value" id="perfMemory">—</span>
+
+                </div>
+                <div class="perf-row">
+                  <span class="perf-label">rendererInfo</span>
+                  <span class="perf-value" id="rendererRefInfo">—</span>
+                </div>
+              </div>
+            </div>
         </div>
         <button class="close-3d" id="close3dBtn">✕ 关闭</button>
         <button class="reset-camera-btn" id="resetCameraBtn">⟲ 重置视角</button>
@@ -1670,6 +1789,7 @@ html.dark .panel .waypoint-item .wp-label{ color: #e0b050; }
 <script src="./js/edgelxe_render2d.js"></script>
 <script src="./js/edgelxe_panel.js"></script>
 <script src="./js/edgelxe_file.js"></script>
+<script src="./misc/perf.js"></script>
 <script src="./js/edgelxe_3d.js"></script>
 <script src="./js/edgelxe_quickfill.js"></script>
 <script src="./js/edgelxe_select.js"></script>
