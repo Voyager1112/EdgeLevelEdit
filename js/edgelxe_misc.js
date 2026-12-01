@@ -1756,43 +1756,96 @@ function placeElementAt(tool, x, y, z) {
 function clear3DScene() {
     if (!threeScene) return;
     
-    // ★ 清理静态 InstancedMesh
+    // 1. 清理静态 InstancedMesh
     _staticInstancedMeshes.forEach(mesh => {
         threeScene.remove(mesh);
-        if (mesh.material) mesh.material.dispose();
+        if (mesh.material && !mesh.material.userData?.sharedMaterial) {
+            mesh.material.dispose();
+        }
     });
     _staticInstancedMeshes = [];
     _static3dDirty = true;
     _lastStaticVisibility = null;
-    // 移除所有自定义对象（lights, grid等固有对象保留）
+
+    // 2. 清理动态 InstancedMesh
+    if (typeof _dynamicInstancedMeshes !== 'undefined') {
+        Object.values(_dynamicInstancedMeshes).forEach(im => {
+            threeScene.remove(im);
+            if (im.material && !im.material.userData?.sharedMaterial) {
+                im.material.dispose();
+            }
+        });
+        _dynamicInstancedMeshes = {};
+    }
+
+    // 3. 清理 threeObjects (出生点、终点圆锥等)
     threeObjects.forEach(obj => {
         threeScene.remove(obj);
-        if (obj.geometry) obj.geometry.dispose();
-        if (obj.material) obj.material.dispose();
+        // 过滤掉共享的几何体
+        if (obj.geometry && !(typeof sharedGeoSet !== 'undefined' && sharedGeoSet.has(obj.geometry))) {
+            obj.geometry.dispose();
+        }
+        if (obj.material) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            mats.forEach(m => {
+                if (!m.userData?.sharedMaterial) m.dispose();
+            });
+        }
     });
     threeObjects = [];
-    // 清除meshPool
-    meshPool.forEach((mesh, key) => {
+
+    // 4. 清理 meshPool (包含路点、Resizer Group)
+    meshPool.forEach((mesh) => {
         threeScene.remove(mesh);
-        mesh.geometry.dispose();
-        mesh.material.dispose();
+        // ★ 核心修复：使用 traverse 递归清理，兼容 Group，并且跳过共享资源
+        mesh.traverse(child => {
+            if (child.isMesh || child.isLine) {
+                if (child.geometry && !(typeof sharedGeoSet !== 'undefined' && sharedGeoSet.has(child.geometry))) {
+                    child.geometry.dispose();
+                }
+                if (child.material) {
+                    const mats = Array.isArray(child.material) ? child.material : [child.material];
+                    mats.forEach(m => {
+                        if (!m.userData?.sharedMaterial) m.dispose();
+                    });
+                }
+            }
+        });
     });
     meshPool.clear();
-    // 清除高亮辅助
-    if (selectedHighlightHelper) {
-        threeScene.remove(selectedHighlightHelper);
-        selectedHighlightHelper.geometry.dispose();
-        selectedHighlightHelper.material.dispose();
-        selectedHighlightHelper = null;
+
+    // 5. 清理线条组
+    while (_lineGroup.children.length > 0) {
+        const line = _lineGroup.children[0];
+        _lineGroup.remove(line);
+        if (line.geometry) line.geometry.dispose();
+        if (line.material) line.material.dispose();
     }
-    if (currentHighlightHelper) {
-        threeScene.remove(currentHighlightHelper);
-        currentHighlightHelper.geometry.dispose();
-        currentHighlightHelper.material.dispose();
-        currentHighlightHelper = null;
+
+    // 6. 隐藏高亮框，但不要 dispose 它们的 geometry，因为复用的 Helper 还在用
+    if (typeof _reusedSelectedHelper !== 'undefined' && _reusedSelectedHelper) {
+        _reusedSelectedHelper.visible = false;
     }
+    if (typeof _reusedHoverHelper !== 'undefined' && _reusedHoverHelper) {
+        _reusedHoverHelper.visible = false;
+    }
+    if (typeof _reusedSelectedHelper2 !== 'undefined' && _reusedSelectedHelper2) {
+        _reusedSelectedHelper2.visible = false;
+    }
+    
+    // 7. 清理复制选区线框
+    if (typeof _copySelectionBoxHelper !== 'undefined' && _copySelectionBoxHelper) {
+        threeScene.remove(_copySelectionBoxHelper);
+        if (_copySelectionBoxHelper.geometry) _copySelectionBoxHelper.geometry.dispose();
+        if (_copySelectionBoxHelper.material) _copySelectionBoxHelper.material.dispose();
+        _copySelectionBoxHelper = null;
+    }
+
     meshToElement.clear();
-    //isFirst3DRender = true;
+    
+    // 重置 raycaster 和 pointer
+    // isFirst3DRender = true;
+
     // 重新渲染
     render3D();
 }
