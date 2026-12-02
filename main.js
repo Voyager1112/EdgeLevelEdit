@@ -290,7 +290,7 @@ ipcMain.handle('save-file', async (event, { defaultName, customDir, buffer }) =>
   try {
     let filePath;
     if (customDir && fs.existsSync(customDir)) {
-      filePath = path.join(customDir, defaultName);
+      filePath = path.join(customDir, path.basename(defaultName));
     } else {
       const parentWin = BrowserWindow.fromWebContents(event.sender) || win;
       const result = await dialog.showSaveDialog(parentWin, { defaultPath: defaultName });

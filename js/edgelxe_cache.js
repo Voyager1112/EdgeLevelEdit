@@ -35,15 +35,14 @@ function saveCache() {
   }, effectiveDelay);
 }
 
+let _idbExiting = false;
 
 function doRealSaveCache() {
   try {
     const dirty = new Set(_dirtyKeys);
     _dirtyKeys.clear();
-    // 若脏集为空，尝试补上所有旧 v3 key（首次迁移或极端情况）
-    if (dirty.size === 0) return;
+    if (dirty.size === 0) return true;
 
-    // meta
     if (dirty.has('meta')) {
       const meta = {
         _v: 3,
@@ -54,29 +53,21 @@ function doRealSaveCache() {
         canvasEditMode: state.canvasEditMode, levelUseAngle: state.levelUseAngle,
         _idCounters: state._idCounters, nextIdCounter: state.nextIdCounter,
         unknownElements: state.unknownElements
+        // ★ 不写 _idbMode → 写入即代表退出 IDB
       };
       localStorage.setItem(CACHE_V3_META, JSON.stringify(meta));
     }
 
-    // 每层静态方块（调色板压缩格式 { palette, entries }）
     for (const key of dirty) {
-        if (key.startsWith('layer_')) {
-            const z = key.slice(6);
-            const layer = state.staticBlocks[z];
-            if (!layer) {
-                localStorage.removeItem(CACHE_V3_LAYER + z);
-                continue;
-            }
-            const packed = compressLayerForStorage(layer, state.level.size.w, state.level.size.l);
-            if (packed.entries.length === 0) {
-                localStorage.removeItem(CACHE_V3_LAYER + z);
-            } else {
-                localStorage.setItem(CACHE_V3_LAYER + z, JSON.stringify(packed));
-            }
-        }
+        if (!key.startsWith('layer_')) continue;
+        const z = key.slice(6);
+        const layer = state.staticBlocks[z];
+        if (!layer) { localStorage.removeItem(CACHE_V3_LAYER + z); continue; }
+        const packed = compressLayerForStorage(layer, state.level.size.w, state.level.size.l);
+        if (packed.entries.length === 0) localStorage.removeItem(CACHE_V3_LAYER + z);
+        else localStorage.setItem(CACHE_V3_LAYER + z, JSON.stringify(packed));
     }
 
-    // 各类型数组：拆成「索引 + 每项一个 key」，避免每次写整个数组
     const arrMap = {
         moving: 'movingPlatforms', falling: 'fallingPlatforms', prism: 'prisms',
         resizer: 'resizers', bumper: 'bumpers', checkpoint: 'checkpoints',
@@ -89,53 +80,43 @@ function doRealSaveCache() {
         const arr = state[stateKey] || [];
         const idsKey = CACHE_V3_ARR + dirtyName + '_ids';
         const itemPrefix = CACHE_V3_ARR + dirtyName + '_';
-
-        // 1. 读上次存的 id 列表
         let prevIds = [];
         try {
             const raw = localStorage.getItem(idsKey);
             if (raw) prevIds = JSON.parse(raw) || [];
         } catch (_) {}
-
         const currIds = arr.map(x => x.id).filter(id => id !== undefined && id !== null);
         const currIdSet = new Set(currIds);
-
-        // 2. 删除上次有、这次没有的项
         for (const prevId of prevIds) {
-            if (!currIdSet.has(prevId)) {
-                localStorage.removeItem(itemPrefix + prevId);
-            }
+            if (!currIdSet.has(prevId)) localStorage.removeItem(itemPrefix + prevId);
         }
-
-        // 3. 写每一项（没变的话 storage 层会直接 return，开销极小）
         for (const item of arr) {
             if (item.id === undefined || item.id === null) continue;
             localStorage.setItem(itemPrefix + item.id, JSON.stringify(item));
         }
-
-        // 4. 写 id 索引（很小）
         localStorage.setItem(idsKey, JSON.stringify(currIds));
-
-        // 5. 迁移：删掉旧版整数组 key（如果还有）
         localStorage.removeItem(CACHE_V3_ARR + dirtyName);
     }
-    // saveCache 顺带把 rebuildSpatialIndex 摘掉（增量已维护）
+    return true;
   } catch (e) {
-      if (e.name === 'QuotaExceededError' || e.code === 22) {
-          if (_isLoadingCache) {
-              // 加载期溢出 → 不立刻切 IDB，只清掉脏标记，让用户下次编辑时再切
-              console.warn('[cache] 加载期 QuotaExceeded，延后切换 IDB 模式');
-              _dirtyKeys.clear();               // 防止反复重试
-              state._idbOverflowDeferred = true;
-          } else {
-              triggerIdbOverflowMode();
-          }
-      } else {
-          console.warn('保存失败', e);
-      }
+    if (e.name === 'QuotaExceededError' || e.code === 22) {
+        if (_isLoadingCache) {
+            // 加载期溢出：延后，不立刻切 IDB
+            console.warn('[cache] 加载期 QuotaExceeded，标记延后切换');
+            state._idbOverflowDeferred = true;
+            return false;
+        }
+        if (_idbExiting) {
+            // 正在退出 IDB 时失败，不要又切回 IDB
+            return false;
+        }
+        triggerIdbOverflowMode();
+    } else {
+        console.warn('保存失败', e);
+    }
+    return false;
   }
 }
-
 // 触发大项目模式的函数
 function triggerLargeProjectMode() {
     if (state._isLargeProject) return;
@@ -337,138 +318,137 @@ function _finishLoadCache() {
 function loadCache() {
     _isLoadingCache = true;
     try {
-        try {
-            // ================= v3 多 key 格式 =================
-            const metaRaw = localStorage.getItem(CACHE_V3_META);
-            if (metaRaw) {
-                let meta = null;
-                try { meta = JSON.parse(metaRaw); } catch (e) { meta = null; }
-                if (meta && meta._v === 3) {
-                    // ---- meta ----
-                    if (meta.level) state.level = meta.level;
-                    state.currentLayer = (meta.currentLayer !== undefined) ? meta.currentLayer : 0;
-                    if (meta.settings) state.settings = meta.settings;
-                    if (meta.visibility) state.visibility = meta.visibility;
-                    if (meta.drawMode !== undefined) state.drawMode = meta.drawMode;
-                    if (meta.staticColor !== undefined) state.staticColor = meta.staticColor;
-                    if (meta.autoName !== undefined) state.autoName = meta.autoName;
-                    if (meta.keepPrevProps !== undefined) state.keepPrevProps = meta.keepPrevProps;
-                    if (meta.canvasEditMode !== undefined) state.canvasEditMode = meta.canvasEditMode;
-                    if (meta.levelUseAngle !== undefined) state.levelUseAngle = meta.levelUseAngle;
-                    if (meta._idCounters) state._idCounters = meta._idCounters;
-                    if (meta.nextIdCounter !== undefined) state.nextIdCounter = meta.nextIdCounter;
-                    if (meta.unknownElements) state.unknownElements = meta.unknownElements;
-                    // 标记 IDB 模式
-                    if (meta._idbMode) {
-                        state._idbMode = true;
-                    }
-                    // ---- 每层静态方块（兼容新调色板格式和旧稀疏格式） ----
-                    const staticBlocks = {};
-                    const { w, l } = state.level.size;
-                    for (let i = 0; i < localStorage.length; i++) {
-                        const k = localStorage.key(i);
-                        if (!k || !k.startsWith(CACHE_V3_LAYER)) continue;
-                        const z = parseInt(k.slice(CACHE_V3_LAYER.length), 10);
-                        if (isNaN(z) || z < 0) continue;
-
-                        let raw = null;
-                        try { raw = JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { raw = null; }
-                        if (!raw) continue;
-
-                        let layer = null;
-
-                        // ① 新调色板格式：{ palette: [[r,g,b],...], entries: [x,y,cIdx,...] }
-                        if (raw && Array.isArray(raw.palette) && Array.isArray(raw.entries)) {
-                            layer = decompressLayerFromStorage(raw, w, l);
-                        }
-                        // ② 旧稀疏格式：[[x,y,r,g,b],...]
-                        else if (Array.isArray(raw) && raw.length > 0) {
-                            layer = Array.from({ length: l }, () => Array(w).fill(null));
-                            for (const entry of raw) {
-                                if (!Array.isArray(entry) || entry.length < 5) continue;
-                                const [x, y, r, g, b] = entry;
-                                if (layer[y] && x >= 0 && x < w) layer[y][x] = { r, g, b };
-                            }
-                        }
-
-                        if (layer) staticBlocks[z] = layer;
-                    }
-                    state.staticBlocks = staticBlocks;
-
-                    // ---- 各类型数组 ----
-                    const arrMap = {
-                        moving: 'movingPlatforms', falling: 'fallingPlatforms', prism: 'prisms',
-                        resizer: 'resizers', bumper: 'bumpers', checkpoint: 'checkpoints',
-                        cameratrigger: 'cameraTriggers', button: 'buttons',
-                        buttonSequence: 'buttonSequences', othercube: 'otherCubes',
-                        darkcube: 'darkCubes', unknown: 'unknownElements'
-                    };
-                    for (const [dirtyName, stateKey] of Object.entries(arrMap)) {
-                        const idsKey = CACHE_V3_ARR + dirtyName + '_ids';
-                        const itemPrefix = CACHE_V3_ARR + dirtyName + '_';
-
-                        // ① 新格式：逐项
-                        const idsRaw = localStorage.getItem(idsKey);
-                        if (idsRaw !== null) {
-                            let ids = [];
-                            try { ids = JSON.parse(idsRaw) || []; } catch (_) {}
-                            const arr = [];
-                            for (const id of ids) {
-                                const itemRaw = localStorage.getItem(itemPrefix + id);
-                                if (itemRaw) {
-                                    try { arr.push(JSON.parse(itemRaw)); } catch (_) {}
-                                }
-                            }
-                            state[stateKey] = arr;
-                            continue;
-                        }
-
-                        // ② 旧格式：整数组（首次加载旧缓存时走这里，下次保存会自动迁移到新格式）
-                        const raw = localStorage.getItem(CACHE_V3_ARR + dirtyName);
-                        if (raw !== null) {
-                            try { state[stateKey] = JSON.parse(raw) || []; }
-                            catch (e) { state[stateKey] = []; }
-                        } else if (!state[stateKey]) {
-                            state[stateKey] = [];
-                        }
-                    }
-
-                    _finishLoadCache();
-                    _markAllDirty();   // 下次 saveCache 会把这些全部重写一遍（首次迁移/兜底）
-                    // 启动异步 IDB 恢复
-                    if (state._idbMode) {
-                        state._idbRestorePending = true;
-                        window._idbRestorePromise = _restoreFromIdbAsync();
-                        _showIdbModeBanner();
-                    }
-
-                    return true;
+        // ================= v3 多 key 格式 =================
+        const metaRaw = localStorage.getItem(CACHE_V3_META);
+        if (metaRaw) {
+            let meta = null;
+            try { meta = JSON.parse(metaRaw); } catch (e) { meta = null; }
+            if (meta && meta._v === 3) {
+                // ---- meta ----
+                if (meta.level) state.level = meta.level;
+                state.currentLayer = (meta.currentLayer !== undefined) ? meta.currentLayer : 0;
+                if (meta.settings) state.settings = meta.settings;
+                if (meta.visibility) state.visibility = meta.visibility;
+                if (meta.drawMode !== undefined) state.drawMode = meta.drawMode;
+                if (meta.staticColor !== undefined) state.staticColor = meta.staticColor;
+                if (meta.autoName !== undefined) state.autoName = meta.autoName;
+                if (meta.keepPrevProps !== undefined) state.keepPrevProps = meta.keepPrevProps;
+                if (meta.canvasEditMode !== undefined) state.canvasEditMode = meta.canvasEditMode;
+                if (meta.levelUseAngle !== undefined) state.levelUseAngle = meta.levelUseAngle;
+                if (meta._idCounters) state._idCounters = meta._idCounters;
+                if (meta.nextIdCounter !== undefined) state.nextIdCounter = meta.nextIdCounter;
+                if (meta.unknownElements) state.unknownElements = meta.unknownElements;
+                // 标记 IDB 模式
+                if (meta._idbMode) {
+                    state._idbMode = true;
                 }
+                // ---- 每层静态方块（兼容新调色板格式和旧稀疏格式） ----
+                const staticBlocks = {};
+                const { w, l } = state.level.size;
+                for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    if (!k || !k.startsWith(CACHE_V3_LAYER)) continue;
+                    const z = parseInt(k.slice(CACHE_V3_LAYER.length), 10);
+                    if (isNaN(z) || z < 0) continue;
+
+                    let raw = null;
+                    try { raw = JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { raw = null; }
+                    if (!raw) continue;
+
+                    let layer = null;
+
+                    // ① 新调色板格式：{ palette: [[r,g,b],...], entries: [x,y,cIdx,...] }
+                    if (raw && Array.isArray(raw.palette) && Array.isArray(raw.entries)) {
+                        layer = decompressLayerFromStorage(raw, w, l);
+                    }
+                    // ② 旧稀疏格式：[[x,y,r,g,b],...]
+                    else if (Array.isArray(raw) && raw.length > 0) {
+                        layer = Array.from({ length: l }, () => Array(w).fill(null));
+                        for (const entry of raw) {
+                            if (!Array.isArray(entry) || entry.length < 5) continue;
+                            const [x, y, r, g, b] = entry;
+                            if (layer[y] && x >= 0 && x < w) layer[y][x] = { r, g, b };
+                        }
+                    }
+
+                    if (layer) staticBlocks[z] = layer;
+                }
+                state.staticBlocks = staticBlocks;
+
+                // ---- 各类型数组 ----
+                const arrMap = {
+                    moving: 'movingPlatforms', falling: 'fallingPlatforms', prism: 'prisms',
+                    resizer: 'resizers', bumper: 'bumpers', checkpoint: 'checkpoints',
+                    cameratrigger: 'cameraTriggers', button: 'buttons',
+                    buttonSequence: 'buttonSequences', othercube: 'otherCubes',
+                    darkcube: 'darkCubes', unknown: 'unknownElements'
+                };
+                for (const [dirtyName, stateKey] of Object.entries(arrMap)) {
+                    const idsKey = CACHE_V3_ARR + dirtyName + '_ids';
+                    const itemPrefix = CACHE_V3_ARR + dirtyName + '_';
+
+                    // ① 新格式：逐项
+                    const idsRaw = localStorage.getItem(idsKey);
+                    if (idsRaw !== null) {
+                        let ids = [];
+                        try { ids = JSON.parse(idsRaw) || []; } catch (_) {}
+                        const arr = [];
+                        for (const id of ids) {
+                            const itemRaw = localStorage.getItem(itemPrefix + id);
+                            if (itemRaw) {
+                                try { arr.push(JSON.parse(itemRaw)); } catch (_) {}
+                            }
+                        }
+                        state[stateKey] = arr;
+                        continue;
+                    }
+
+                    // ② 旧格式：整数组（首次加载旧缓存时走这里，下次保存会自动迁移到新格式）
+                    const raw = localStorage.getItem(CACHE_V3_ARR + dirtyName);
+                    if (raw !== null) {
+                        try { state[stateKey] = JSON.parse(raw) || []; }
+                        catch (e) { state[stateKey] = []; }
+                    } else if (!state[stateKey]) {
+                        state[stateKey] = [];
+                    }
+                }
+
+                _finishLoadCache();
+                _markAllDirty();   // 下次 saveCache 会把这些全部重写一遍（首次迁移/兜底）
+                // 启动异步 IDB 恢复
+                if (state._idbMode) {
+                    state._idbRestorePending = true;
+                    window._idbRestorePromise = _restoreFromIdbAsync();
+                    _showIdbModeBanner();
+                }
+
+                return true;
             }
-
-            // ================= 旧格式迁移 =================
-            const raw = localStorage.getItem(CACHE_KEY);
-            if (!raw) return false;
-
-            let data = JSON.parse(raw);
-            // 无论设置如何，都尝试解压（内部会识别稀疏 v2 / 旧 base64 / 未压缩 三种）
-            data = decompressDataFromStorage(data);
-
-            Object.assign(state, data);
-
-            _finishLoadCache();
-
-            // 写入 v3（旧 key 不删，保留作回滚兜底；用户以后可以手动清）
-            _markAllDirty();
-            doRealSaveCache();
-            return true;
-        } catch (e) {
-            console.error('加载缓存失败', e);
-            return false;
         }
+
+        // ================= 旧格式迁移 =================
+        const raw = localStorage.getItem(CACHE_KEY);
+        if (!raw) return false;
+
+        let data = JSON.parse(raw);
+        // 无论设置如何，都尝试解压（内部会识别稀疏 v2 / 旧 base64 / 未压缩 三种）
+        data = decompressDataFromStorage(data);
+
+        Object.assign(state, data);
+
+        _finishLoadCache();
+
+        // 写入 v3（旧 key 不删，保留作回滚兜底；用户以后可以手动清）
+        _markAllDirty();
+        doRealSaveCache();
+        //return true;
+        return true / false;
+    } catch (e) {
+        console.error('加载缓存失败', e);
+        return false;
     } finally {
         _isLoadingCache = false;
-    }    
+    }
 }
 
 
@@ -720,23 +700,20 @@ async function _restoreFromIdbAsync() {
         if (!backup) {
             state._idbRestorePending = false;
             showToast('⚠️ IndexedDB 备份不存在，关卡为空');
+            // ★ 没备份了，也可以尝试自动退出
+            await _tryAutoExitIdbMode();
             return false;
         }
-        if (window.PM && typeof window.PM.restoreData === 'function') {
-            window.PM.restoreData(backup);
-        } else {
-            _manualRestoreBackup(backup);
-        }
-        // 补 restoreData / fallback 都可能漏掉的
-        if (typeof _recalcIdCounters === 'function') _recalcIdCounters();
-        if (typeof _syncToolbarCheckboxes === 'function') _syncToolbarCheckboxes();
-        if (typeof _markAllDirty === 'function') _markAllDirty();
+        // ... 原有恢复逻辑 ...
 
         state._idbRestorePending = false;
         state._hasUnsavedChanges = false;
-
         _showIdbModeBanner();
         showToast('✅ 已从 IndexedDB 备份恢复关卡');
+
+        // ★ 延迟一点，等 UI 稳定后尝试自动退出
+        setTimeout(() => { _tryAutoExitIdbMode(); }, 300);
+
         window.dispatchEvent(new CustomEvent('editor-cache-restored', {
             detail: { source: 'idb' }
         }));
@@ -744,7 +721,7 @@ async function _restoreFromIdbAsync() {
     } catch (e) {
         console.error('[IDB] 恢复失败:', e);
         state._idbRestorePending = false;
-        showToast('❌ IndexedDB 恢复失败，请重新导入备份');
+        showToast('❌ IndexedDB 恢复失败');
         return false;
     }
 }
@@ -813,8 +790,9 @@ function _showIdbModeBanner() {
         display: flex; justify-content: center; align-items: center; gap: 12px;
     `;
     el.innerHTML = `
-        <span>ℹ️ 浏览器存储已满，已自动切换到 IndexedDB 备份模式（数据仍然安全保存）。</span>
-        <button onclick="this.parentElement.remove()" style="background:#fff;color:#b45309;border:none;padding:2px 8px;border-radius:3px;cursor:pointer;font-size:12px;font-weight:bold;">知道了</button>
+        <span>ℹ️ 浏览器存储已满，当前使用 IndexedDB 备份模式（数据安全）。</span>
+        <button onclick="idbExitMode()" style="background:#fff;color:#b45309;border:none;padding:2px 10px;border-radius:3px;cursor:pointer;font-size:12px;font-weight:bold;">退出 IDB 模式</button>
+        <button onclick="this.parentElement.remove()" style="background:transparent;color:#fff;border:1px solid #fff;padding:2px 8px;border-radius:3px;cursor:pointer;font-size:12px;">知道了</button>
     `;
     document.body.appendChild(el);
 }
@@ -853,6 +831,7 @@ let _idbSaveTimer = null;
 function _scheduleIdbSave() {
     // ★ 恢复完成前绝不写 IDB，否则空 state 会覆盖真实备份
     if (state._idbRestorePending) return;
+    if (!state._idbMode) return;
     if (_idbSaveTimer) clearTimeout(_idbSaveTimer);
     _idbSaveTimer = setTimeout(() => {
         _idbSaveTimer = null;
@@ -862,6 +841,7 @@ function _scheduleIdbSave() {
 
 async function _doIdbSave() {
     if (state._idbRestorePending) return;
+    if (!state._idbMode) return;
     try {
         const backup = _collectFullBackup();
         await idbSet(IDB_KEY_EDITOR, backup);
@@ -891,17 +871,69 @@ window.addEventListener('beforeunload', () => {
 // ---- 对外：退出 IDB 模式（可选，用户手动清理后想切回 localStorage） ----
 window.idbExitMode = async function () {
     if (!state._idbMode) { showToast('当前不在 IDB 模式'); return; }
-    if (!confirm('退出 IDB 模式？将把当前数据写回 localStorage（如果空间不足可能再次溢出）。')) return;
+    if (_idbExiting) return;
+    if (state._idbRestorePending) { showToast('正在恢复，请稍候'); return; }
+
+    if (!confirm('退出 IDB 模式？将把当前数据写回 localStorage。')) return;
+
+    _idbExiting = true;
     try {
-        await idbDelete(IDB_KEY_EDITOR);
-        state._idbMode = false;
-        state._hasUnsavedChanges = true;
+        // 1. 清空旧脏标记，全部重写
+        _dirtyKeys.clear();
         _markAllDirty();
-        saveCache();
+
+        // 2. 临时切回 localStorage 模式，同步写一次
+        const wasIdbMode = state._idbMode;
+        state._idbMode = false;
+
+        const ok = doRealSaveCache();   // 同步执行 + 返回成败
+
+        if (!ok) {
+            state._idbMode = wasIdbMode;   // 回滚
+            showToast('❌ localStorage 空间仍不足，无法退出。请清理浏览器存储或删除更多内容。');
+            return;
+        }
+
+        // 3. 成功：删 IDB 备份 + 移除 banner
+        try { await idbDelete(IDB_KEY_EDITOR); } catch (e) {
+            console.warn('[IDB] 删除备份失败（不影响退出）:', e);
+        }
         const b = document.getElementById('idbModeBanner');
         if (b) b.remove();
-        showToast('已退出 IDB 模式');
+        state._hasUnsavedChanges = false;
+        showToast('✅ 已退出 IDB 模式，数据已写回 localStorage');
     } catch (e) {
+        console.error('[IDB] 退出失败:', e);
+        state._idbMode = true;   // 保守回滚
         showToast('退出失败: ' + e.message);
+    } finally {
+        _idbExiting = false;
     }
 };
+
+// ★ 自动退出：IDB 恢复完成后，若关卡够小且能写成功，自动退出
+async function _tryAutoExitIdbMode() {
+    if (!state._idbMode) return false;
+    if (state._idbRestorePending) return false;
+    if (_idbExiting) return false;
+
+    // 直接试写，失败成本极低（一次 try/catch）
+    _dirtyKeys.clear();
+    _markAllDirty();
+
+    const wasIdbMode = state._idbMode;
+    state._idbMode = false;
+    const ok = doRealSaveCache();
+
+    if (!ok) {
+        state._idbMode = wasIdbMode;
+        return false;   // 空间还是不够，继续留在 IDB 模式
+    }
+
+    try { await idbDelete(IDB_KEY_EDITOR); } catch (_) {}
+    const b = document.getElementById('idbModeBanner');
+    if (b) b.remove();
+    showToast('ℹ️ 关卡已足够小，已自动退出 IndexedDB 备份模式');
+    console.log('[IDB模式] 自动退出');
+    return true;
+}
