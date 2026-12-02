@@ -256,6 +256,7 @@ function dataToXml(data) {
 function saveCurrentToProject() {
     // ★ 大项目不参与多项目管理，避免爆内存
     if (state._isLargeProject) return;
+    if (state._idbRestorePending) return;
 
     const pid = getCurrentProjectId();
     if (!pid) return;
@@ -610,11 +611,23 @@ window.addEventListener('beforeunload', (e) => {
 window.PM = {
     open: openProjectManager,
     close: closeProjectManager,
-    switch(id) { switchProject(id); renderProjectList(); },
-    remove(id) { deleteProject(id); renderProjectList(); },
-    duplicate(id) { duplicateProjectFromUI(id); },
+    switch(id) {
+        if (state._idbRestorePending) { showToast('正在从 IDB 恢复，请稍候'); return; }
+        switchProject(id); renderProjectList();
+    },
+    remove(id) {
+        if (state._idbRestorePending) { showToast('正在从 IDB 恢复，请稍候'); return; }
+        deleteProject(id); renderProjectList();
+    },
+    duplicate(id) {
+        if (state._idbRestorePending) { showToast('正在从 IDB 恢复，请稍候'); return; }
+        duplicateProjectFromUI(id);
+    },
     exportZip(id) { exportProjectZip(id); },
-    sync() { saveCurrentToProject(); },
+    sync() {
+        if (state._idbRestorePending) return;   // ★ 恢复期间不写项目，防止空 state 覆盖
+        saveCurrentToProject();
+    },
     
     captureCurrentData,
     createProject,
@@ -623,6 +636,7 @@ window.PM = {
     saveCurrentToProject,
     switchProject,
     deleteProject,
+    restoreData,
     loadStore: loadProjectStore,
     saveStore: saveProjectStore,
 };

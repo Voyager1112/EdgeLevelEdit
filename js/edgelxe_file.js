@@ -842,7 +842,13 @@ async function loadXMLAndPNG(files) {
 						if (posStr) {
 							pos = parseCoord(posStr);
 						}
+                        let posValid = false;
 						if (pos) {
+                            // 对象存在，校验三个坐标全部为有效数字
+                            posValid = typeof pos.x === "number" && typeof pos.y === "number" && typeof pos.z === "number"
+                                && !isNaN(pos.x) && !isNaN(pos.y) && !isNaN(pos.z);
+                        }
+                        if(posValid){
 							m.x = pos.x;
 							m.y = pos.y;
 							m.z = pos.z;
@@ -887,11 +893,21 @@ async function loadXMLAndPNG(files) {
 								else b.visible = v !== 'false';
 							}
 							const posStr2 = getAttrCaseInsensitive(btnNode, 'Position');
+                            const mpIDVal2 = getAttrCaseInsensitive(btnNode, 'MovingPlatformID');
 							if (posStr2) {
 								const p = parseCoord(posStr2);
-								if (p) b.position = { x: p.x, y: p.y, z: p.z };
+                                if (p) {
+                                    const pValid = typeof p.x === "number" && typeof p.y === "number" && typeof p.z === "number"
+                                        && !isNaN(p.x) && !isNaN(p.y) && !isNaN(p.z);
+                                    if (pValid) {
+                                        b.position = { x: p.x, y: p.y, z: p.z };
+                                    } else if (mpIDVal2 !== null) {
+                                        b.position = { x: null, y: null, z: null };
+                                    } else {
+                                        b.position = { x: 0, y: 0, z: 0 }; // 解析出来NaN，直接写0
+                                    }
+                                }
 							}
-							const mpIDVal2 = getAttrCaseInsensitive(btnNode, 'MovingPlatformID');
 							if (mpIDVal2 !== null) b.movingPlatformID = mpIDVal2;
 							seq.buttons.push(b);
 						});
@@ -1075,9 +1091,10 @@ async function loadXMLAndPNG(files) {
 			}
 
 			const pngMap = {};
+			const safeXmlBaseName = xmlBaseName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             // ★ 把 forEach 改成 for...of 循环
 			for (const f of pngFiles) {
-				const regex = new RegExp(`^${xmlBaseName}\\.(\\d+)\\.png$`, 'i');
+				const regex = new RegExp(`^${safeXmlBaseName}\\.(\\d+)\\.png$`, 'i');
 				const match = f.name.match(regex);
 				let layerNum = -1;
 				if (match) {
@@ -1103,11 +1120,37 @@ async function loadXMLAndPNG(files) {
 				showToast('没有可导入的PNG');
 				return;
 			}
+
+            function checkAllPngDone() {
+                if (loadedCount === totalLayers) {
+                    if (typeof _recalcStaticCounts === 'function') _recalcStaticCounts();
+                    if (typeof window._markStatic3DDirty === 'function') window._markStatic3DDirty();
+                    requestRender();
+                    updateStatus();
+                    uniInterface();
+                    _finishImport();
+                }
+            }
+
 			for (const layerNum in pngMap) {
 				const pngFile = pngMap[layerNum][0];
 				const readerPng = new FileReader();
+
+                readerPng.onerror = function () {
+                    showToast(`图层${layerNum} PNG读取失败，文件损坏或无法解析`);
+                    loadedCount++;
+                    checkAllPngDone();
+                };
+
 				readerPng.onload = function(ev) {
 					const img = new Image();
+
+                    img.onerror = function () {
+                        showToast(`图层${layerNum} PNG解码失败，不是合法图片`);
+                        loadedCount++;
+                        checkAllPngDone();
+                    };
+
 					img.onload = function() {
 						const canvas = document.createElement('canvas');
 						canvas.width = img.width;
@@ -1133,13 +1176,8 @@ async function loadXMLAndPNG(files) {
 						}
 						state.staticBlocks[layerNum] = layer;
 						loadedCount++;
-						if (loadedCount === totalLayers) {
-                            if (typeof _recalcStaticCounts === 'function') _recalcStaticCounts();
-                            if (typeof window._markStatic3DDirty === 'function') window._markStatic3DDirty();
-							requestRender();
-							updateStatus();
-							uniInterface();
-                            _finishImport();
+                        checkAllPngDone();
+						if(loadedCount === totalLayers){
 							showToast(`已导入 ${totalLayers} 层PNG (匹配基准: ${xmlBaseName})`);
 						}
 					};
