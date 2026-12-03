@@ -1,7 +1,14 @@
+// ============ 自定义输出文件名 ============
+function getOutputBaseName() {
+    const custom = (state.outputFileName || '').trim();
+    if (custom) return custom;
+    return (state.level && state.level.name) || 'level';
+}
+window.getOutputBaseName = getOutputBaseName;
 // 导出PNG
 async function exportPNG() {
     const { w, l, h } = state.level.size;
-    const baseName = state.level.name || 'level';
+    const baseName = getOutputBaseName();
     let exported = 0;
 
     // 收集需要导出的层
@@ -120,7 +127,9 @@ function generateXMLString() {
 			levelAttrs += ` FieldOfView="${lv.fov}"`;
 		}
 	}
-	if ('modelTheme' in lv) levelAttrs += ` ModelTheme="${lv.modelTheme}"`;
+	if (state.levelUseModelTheme && 'modelTheme' in lv && lv.modelTheme !== null && lv.modelTheme !== undefined) {
+    	levelAttrs += ` ModelTheme="${lv.modelTheme}"`;
+    }
 
 	xml += `<Level${levelAttrs}>\n`;
 
@@ -384,8 +393,9 @@ function generateXMLString() {
 function exportXML() {
 	const xml = generateXMLString();
 	const blob = new Blob([xml], { type: 'text/xml' });
-	downloadFile(blob, `${state.level.name}.xml`);
-	showToast(`XML 导出成功: ${state.level.name}.xml`);
+	const baseName = getOutputBaseName();
+	downloadFile(blob, `${baseName}.xml`);
+	showToast(`XML 导出成功: ${baseName}.xml`);
 }
 
 // 加载XML+PNG（支持新元素）
@@ -475,6 +485,7 @@ async function loadXMLAndPNG(files) {
     }
 
 	const xmlBaseName = xmlFile.name.replace(/\.xml$/i, '');
+    state.outputFileName = xmlBaseName;   // 导入时用文件名作为输出名
 
 	// 辅助：忽略大小写获取属性值
 	function getAttrCaseInsensitive(el, attrName) {
@@ -565,20 +576,33 @@ async function loadXMLAndPNG(files) {
 			else delete state.level.angle;
 			if (fovVal !== undefined) state.level.fov = fovVal;
 			else delete state.level.fov;
-			let modelTheme = parseInt(getAttrIgnoreCase('ModelTheme', '' + theme));
-			if (isNaN(modelTheme) || modelTheme < 0) modelTheme = theme;
-
-			state.level.id = id;
-			state.level.name = name;
-			state.level.timeThresholds = times;
-			state.level.size = { w, l, h };
-			state.level.spawn = spawn;
-			state.level.exit = exit;
-			state.level.theme = theme;
-			state.level.musicJava = musicJava;
-			state.level.music = music;
-			state.level.zoom = zoom;
-			state.level.modelTheme = modelTheme;
+            const modelThemeAttr = getAttrCaseInsensitive(levelNode, 'ModelTheme');
+            let modelThemeValue = null;
+            let useModelTheme = false;
+            if (modelThemeAttr !== null) {
+            	const v = parseInt(modelThemeAttr);
+            	if (!isNaN(v) && v >= 0) {
+            		modelThemeValue = v;
+            		useModelTheme = true;
+            	}
+            }
+            
+            state.levelUseModelTheme = useModelTheme;
+            state.level.id = id;
+            state.level.name = name;
+            state.level.timeThresholds = times;
+            state.level.size = { w, l, h };
+            state.level.spawn = spawn;
+            state.level.exit = exit;
+            state.level.theme = theme;
+            state.level.musicJava = musicJava;
+            state.level.music = music;
+            state.level.zoom = zoom;
+            if (useModelTheme && modelThemeValue !== null) {
+            	state.level.modelTheme = modelThemeValue;
+            } else {
+            	delete state.level.modelTheme;
+            }
 
 			updateCanvasRangeFromSize();
             // 原来的：newStatic[z] = Array.from(...) 直接全删掉，改成 const newStatic = {};
@@ -1227,7 +1251,7 @@ function downloadFile(blob, filename) {
 
 function exportZip() {
 	const lv = state.level;
-	const baseName = lv.name || 'level';
+	const baseName = getOutputBaseName();
 	const { w, l, h } = lv.size;
 	const promises = [];
 

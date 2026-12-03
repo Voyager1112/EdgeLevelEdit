@@ -277,8 +277,10 @@ function newProject() {
     // ★ 4. 重置编辑器状态
     state.currentLayer = 0;
     layerInput.value = 0;
-    state.currentChunk = { x: 0, y: 0 };        // ← 新增
-    state._staticCounts = {};                    // ← 新增
+    state.currentChunk = { x: 0, y: 0 };
+    state._staticCounts = {};
+    state.outputFileName = '';
+    state.levelUseModelTheme = false;
     state.selectedElement = null;
     state.selectedWaypoint = null;
     state.multiSelection = [];                   // ← 新增
@@ -2053,7 +2055,15 @@ document.getElementById('compileImportBtn').addEventListener('click', async () =
 
         // ★ 自定义文件名
         const customName = (document.getElementById('compileCustomName')?.value || '').trim();
-        const baseName = customName || xmlFile.name.replace(/\.[^.]+$/, '') || 'imported_level';
+        //const baseName = customName || xmlFile.name.replace(/\.[^.]+$/, '') || 'imported_level';
+        // 自定义文件名（优先级：输入框 > 编辑器输出名 > XML 文件名）
+        let baseName = customName;
+        if (!baseName && typeof getOutputBaseName === 'function') {
+            baseName = getOutputBaseName();
+        }
+        if (!baseName) {
+            baseName = xmlFile.name.replace(/\.[^.]+$/, '') || 'imported_level';
+        }
 
         // ★ 是否跳过 ESO
         const skipEso = document.getElementById('compileSkipEso')?.checked || false;
@@ -2346,7 +2356,7 @@ importCurrentBtn.addEventListener('click', async () => {
 
     // 2. 导出 PNG 各层（类似 exportPNG 的逻辑）
     const { w, l, h } = state.level.size;
-    const baseName = state.level.name || 'level';
+    const baseName = (typeof getOutputBaseName === 'function' ? getOutputBaseName() : (state.level.name || 'level'));
     const pngFiles = [];
     for (let z = 0; z < h; z++) {
         const layer = state.staticBlocks[z] || Array.from({ length: l }, () => Array(w).fill(null));

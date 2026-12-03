@@ -1325,6 +1325,8 @@ html.dark .panel .waypoint-item .wp-label{ color: #e0b050; }
     <div class="level-props" id="levelPropsArea">
         <label>ID <input type="text" id="levelId" value="10001" style="width:64px;"></label>
         <label>Name <input type="text" id="levelName" value="MyLevel" style="width:100px;"></label>
+        <label>输出名 <input type="text" id="levelOutputName" placeholder="跟随关卡名" style="width:120px;" title="导出/编译的文件名，留空则跟随关卡名"></label>
+        <button type="button" class="sq" id="syncOutputNameBtn" title="同步为关卡名">↺</button>
         <label>Time <input type="text" id="levelTime" value="9,25,55,85,145" style="width:120px;" title="5个递增数字，逗号分隔"></label>
         <label>Size
             <input type="number" id="sizeW" value="10" min="1" max="6000" style="width:60px;">×
@@ -1340,6 +1342,7 @@ html.dark .panel .waypoint-item .wp-label{ color: #e0b050; }
         <label><input type="checkbox" id="levelUseAngle"></label>
         <label>Angle <input type="number" id="levelAngle" value="22" min="-184" max="184" style="width:52px;"></label>
         <label>FOV <input type="number" id="levelFov" value="22" min="0" max="184" style="width:52px;"></label>
+        <label><input type="checkbox" id="levelUseModelTheme" title="勾选则 XML 输出 ModelTheme 属性"></label>
         <label>ModelTheme <input type="number" id="modelTheme" value="0" min="0" style="width:48px;"></label>
     </div>
 

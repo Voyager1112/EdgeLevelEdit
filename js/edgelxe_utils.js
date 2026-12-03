@@ -619,6 +619,17 @@ function syncLevelUI() {
 	levelAngleInput.value = ('angle' in lv) ? lv.angle : '';
 	levelFovInput.value = ('fov' in lv) ? lv.fov : '';
 	modelThemeInput.value = ('modelTheme' in lv) ? lv.modelTheme : '';
+	
+    // 同步输出名 & ModelTheme 勾选
+    const outputNameInput = document.getElementById('levelOutputName');
+    if (outputNameInput) {
+    	outputNameInput.value = state.outputFileName || '';
+    	outputNameInput.placeholder = lv.name || '跟随关卡名';
+    }
+    const useModelThemeEl = document.getElementById('levelUseModelTheme');
+    if (useModelThemeEl) {
+    	useModelThemeEl.checked = !!state.levelUseModelTheme;
+    }
 	/*if (state.currentLayer > lv.size.h) {
 		state.currentLayer = lv.size.h;
 		layerInput.value = state.currentLayer;

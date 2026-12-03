@@ -1019,6 +1019,78 @@ function render3D() {
 		});
 	});
 
+	// ---- 出生点和终点（3D渲染） ----
+	const spawn = state.level.spawn;
+	const exit = state.level.exit;
+	const maxLayer = getLayerRange().maxZ;
+	if (spawn && state.visibility.spawn) {
+		if (spawn.x >= 0 && spawn.x < w && spawn.y >= 0 && spawn.y < l) {
+			let spawnZ = spawn.z;
+			if (!isFinite(spawnZ)) spawnZ = 0;
+			if (spawnZ < 0) spawnZ = 0;
+			if (spawnZ >= h) spawnZ = h;
+            const spawnCone = new THREE.Mesh(_sharedGeos.spawnCone, matPool.spawnCone);
+			spawnCone.rotation.x = Math.PI;
+			spawnCone.position.set(
+				spawn.x - centerX + 0.5,
+				spawnZ + 0.5,
+				spawn.y - centerZ + 0.5
+			);
+			spawnCone.castShadow = true;
+			spawnCone.receiveShadow = true;
+			threeScene.add(spawnCone);
+			threeObjects.push(spawnCone);
+			meshToElement.set(spawnCone, { type: 'spawn', id: 'spawn' });
+			const yMin = -20;
+			const yMax = maxLayer + 20;
+			const linePoints = [
+				new THREE.Vector3(spawn.x - centerX + 0.5, yMin, spawn.y - centerZ + 0.5),
+				new THREE.Vector3(spawn.x - centerX + 0.5, yMax, spawn.y - centerZ + 0.5)
+			];
+			const lineGeo = new THREE.BufferGeometry().setFromPoints(linePoints);
+			const lineMat = new THREE.LineBasicMaterial({
+				color: 0x44dd88,
+				transparent: true,
+				opacity: 0.25
+			});
+			const line = new THREE.Line(lineGeo, lineMat);
+			_lineGroup.add(line);
+		}
+	}
+	if (exit && state.visibility.exit) {
+		if (exit.x >= 0 && exit.x < w && exit.y >= 0 && exit.y < l) {
+			let exitZ = exit.z;
+			if (!isFinite(exitZ)) exitZ = 0;
+			if (exitZ < 0) exitZ = 0;
+			if (exitZ >= h) exitZ = h;
+			const exitCone = new THREE.Mesh(_sharedGeos.exitCone, matPool.exitCone);
+			exitCone.position.set(
+				exit.x - centerX + 0.5,
+				exitZ + 0.5,
+				exit.y - centerZ + 0.5
+			);
+			exitCone.castShadow = true;
+			exitCone.receiveShadow = true;
+			threeScene.add(exitCone);
+			threeObjects.push(exitCone);
+			meshToElement.set(exitCone, { type: 'exit', id: 'exit' });
+			const yMin = -20;
+			const yMax = maxLayer + 20;
+			const linePoints = [
+				new THREE.Vector3(exit.x - centerX + 0.5, yMin, exit.y - centerZ + 0.5),
+				new THREE.Vector3(exit.x - centerX + 0.5, yMax, exit.y - centerZ + 0.5)
+			];
+			const lineGeo = new THREE.BufferGeometry().setFromPoints(linePoints);
+			const lineMat = new THREE.LineBasicMaterial({
+				color: 0xdd4444,
+				transparent: true,
+				opacity: 0.25
+			});
+			const line = new THREE.Line(lineGeo, lineMat);
+			_lineGroup.add(line);
+		}
+	}
+
 	// 清除旧高亮
     _reusedHoverHelper.visible = false;
     _reusedSelectedHelper.visible = false;

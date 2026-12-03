@@ -8,6 +8,114 @@ const PROJECTS_KEY = 'edge_xml_editor_projects';
 const CURRENT_PID_KEY = 'edge_xml_editor_current_pid';
 const PROJECT_DATA_PREFIX = 'edge_proj_data_';
 
+// ============ 项目存储策略：localStorage / IndexedDB ============
+// proj.storage = 'localStorage' | 'idb'（元数据里记录）
+const IDB_PROJECT_STORE = 'projects';
+let _projectIdbPromise = null;
+
+function _openProjectIdb() {
+    if (_projectIdbPromise) return _projectIdbPromise;
+    _projectIdbPromise = new Promise((resolve, reject) => {
+        if (typeof indexedDB === 'undefined') return reject(new Error('no idb'));
+        const req = indexedDB.open('edge_editor_projects', 1);
+        req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(IDB_PROJECT_STORE)) {
+                db.createObjectStore(IDB_PROJECT_STORE);
+            }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+    return _projectIdbPromise;
+}
+
+function _projectIdbGet(pid) {
+    return _openProjectIdb().then(db => new Promise((res, rej) => {
+        const tx = db.transaction(IDB_PROJECT_STORE, 'readonly');
+        const req = tx.objectStore(IDB_PROJECT_STORE).get(pid);
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+    }));
+}
+
+function _projectIdbSet(pid, data) {
+    return _openProjectIdb().then(db => new Promise((res, rej) => {
+        const tx = db.transaction(IDB_PROJECT_STORE, 'readwrite');
+        tx.objectStore(IDB_PROJECT_STORE).put(data, pid);
+        tx.oncomplete = () => res(true);
+        tx.onerror = () => rej(tx.error);
+    }));
+}
+
+function _projectIdbDelete(pid) {
+    return _openProjectIdb().then(db => new Promise((res, rej) => {
+        const tx = db.transaction(IDB_PROJECT_STORE, 'readwrite');
+        tx.objectStore(IDB_PROJECT_STORE).delete(pid);
+        tx.oncomplete = () => res(true);
+        tx.onerror = () => rej(tx.error);
+    }));
+}
+
+// 计算某个项目的 localStorage 大小（字节近似）
+function _getProjectLsSize(pid) {
+    const raw = localStorage.getItem(PROJECT_DATA_PREFIX + pid);
+    return raw ? raw.length : 0;
+}
+
+// 列出所有在 LS 里的项目，按大小降序
+function _listLsProjectsBySize() {
+    const store = loadProjectStore();
+    const result = [];
+    for (const proj of store.projects) {
+        const size = _getProjectLsSize(proj.id);
+        if (size > 0) result.push({ pid: proj.id, size, name: proj.name || '(未命名)' });
+    }
+    result.sort((a, b) => b.size - a.size);
+    return result;
+}
+
+// 同步写 LS，返回是否成功（不抛异常）
+function _tryWriteLs(pid, json) {
+    try {
+        localStorage.setItem(PROJECT_DATA_PREFIX + pid, json);
+        return true;
+    } catch (e) {
+        if (e.name === 'QuotaExceededError' || e.code === 22) return false;
+        throw e;
+    }
+}
+
+// 把一个项目从 LS 移到 IDB（同步移出 LS，异步写 IDB）
+function _moveProjectToIdb(pid) {
+    try {
+        const raw = localStorage.getItem(PROJECT_DATA_PREFIX + pid);
+        if (!raw) return false;
+        const compressed = JSON.parse(raw);
+        // 先立即从 LS 移除（同步，腾出空间）
+        localStorage.removeItem(PROJECT_DATA_PREFIX + pid);
+        // 异步写 IDB
+        _projectIdbSet(pid, compressed)
+            .then(() => {
+                const store = loadProjectStore();
+                const proj = store.projects.find(p => p.id === pid);
+                if (proj) { proj.storage = 'idb'; saveProjectStore(store); }
+            })
+            .catch(e => {
+                console.error('[项目] IDB 写失败，尝试回滚 LS', e);
+                try {
+                    localStorage.setItem(PROJECT_DATA_PREFIX + pid, raw);
+                } catch (_) {
+                    showToast(`❌ 项目「${pid}」迁移失败，请手动备份`);
+                }
+            });
+        return true;
+    } catch (e) {
+        console.error('[项目] 移出 LS 失败', e);
+        return false;
+    }
+}
+
 // ---------- 存储层 ----------
 function loadProjectStore() {
     try {
@@ -71,35 +179,90 @@ function saveProjectStore(store) {
 
 function saveProjectData(pid, data) {
     if (!pid) return false;
+    const store = loadProjectStore();
+    const proj = store.projects.find(p => p.id === pid);
+    const storage = (proj && proj.storage) || 'localStorage';
+
     try {
-        // ★ 压缩后再存入
         const compressed = compressDataForStorage(data);
-        localStorage.setItem(PROJECT_DATA_PREFIX + pid, JSON.stringify(compressed));
-        return true;
-    } catch (e) {
-        console.error(e);
-        if (e.name === 'QuotaExceededError' || e.code === 22) {
-            showToast('⚠️ 存储空间已满！当前关卡过大，保存多项目副本失败。请清理旧项目。');
+        const json = JSON.stringify(compressed);
+
+        // 已在 IDB：异步写 IDB，同步返回
+        if (storage === 'idb') {
+            _projectIdbSet(pid, compressed)
+                .catch(e => console.error('[项目] IDB 写失败', e));
+            return true;
         }
+
+        // 默认写 LS
+        try {
+            localStorage.setItem(PROJECT_DATA_PREFIX + pid, json);
+            if (proj && proj.storage !== 'localStorage') {
+                proj.storage = 'localStorage';
+                saveProjectStore(store);
+            }
+            return true;
+        } catch (e) {
+            if (e.name === 'QuotaExceededError' || e.code === 22) {
+                // LS 满 → 自动转 IDB
+                _projectIdbSet(pid, compressed)
+                    .then(() => {
+                        if (proj) { proj.storage = 'idb'; saveProjectStore(store); }
+                        showToast(`⚠️ localStorage 已满，「${proj?.name || pid}」已转存到 IDB`);
+                    })
+                    .catch(err => console.error('[项目] 转 IDB 失败', err));
+                return true;
+            }
+            throw e;
+        }
+    } catch (e) {
+        console.error('saveProjectData 失败', e);
         return false;
     }
 }
 
+// 同步读（只读 LS）
 function loadProjectData(pid) {
     if (!pid) return null;
     try {
         const raw = localStorage.getItem(PROJECT_DATA_PREFIX + pid);
         if (!raw) return null;
         let data = JSON.parse(raw);
-        // ★ 解压后再返回
-        data = decompressDataFromStorage(data);
-        return data;
+        return decompressDataFromStorage(data);
     } catch { return null; }
+}
+
+// 异步读（LS 优先，IDB 兜底）
+async function loadProjectDataAsync(pid) {
+    if (!pid) return null;
+    const store = loadProjectStore();
+    const proj = store.projects.find(p => p.id === pid);
+
+    // 标记 idb → 优先 IDB
+    if (proj && proj.storage === 'idb') {
+        try {
+            const compressed = await _projectIdbGet(pid);
+            if (compressed) return decompressDataFromStorage(compressed);
+        } catch (e) { console.warn('[项目] IDB 读取失败', e); }
+    }
+
+    // LS
+    const data = loadProjectData(pid);
+    if (data) return data;
+
+    // IDB 兜底
+    try {
+        const compressed = await _projectIdbGet(pid);
+        if (compressed) return decompressDataFromStorage(compressed);
+    } catch (e) { /* ignore */ }
+
+    return null;
 }
 
 function deleteProjectData(pid) {
     if (!pid) return;
     localStorage.removeItem(PROJECT_DATA_PREFIX + pid);
+    _projectIdbDelete(pid).catch(() => {});
 }
 
 function getCurrentProjectId() {
@@ -151,6 +314,8 @@ function captureCurrentData() {
             autoName: state.autoName,
             keepPrevProps: state.keepPrevProps,
             canvasEditMode: state.canvasEditMode,
+            outputFileName: state.outputFileName,
+            levelUseModelTheme: state.levelUseModelTheme,
             //settings: state.settings,
         });
     } catch (e) {
@@ -186,7 +351,9 @@ function restoreData(data) {
     if (data.levelUseAngle !== undefined) state.levelUseAngle = data.levelUseAngle;
     if (data.autoName !== undefined)      state.autoName      = data.autoName;
     if (data.keepPrevProps !== undefined) state.keepPrevProps = data.keepPrevProps;
-    if (data.canvasEditMode !== undefined)state.canvasEditMode= data.canvasEditMode;
+    if (data.canvasEditMode !== undefined) state.canvasEditMode= data.canvasEditMode;
+    if (data.outputFileName !== undefined) state.outputFileName = data.outputFileName;
+    if (data.levelUseModelTheme !== undefined) state.levelUseModelTheme = data.levelUseModelTheme;
     //if (data.settings)                    state.settings      = data.settings;
 
     // 索引全量重建（数组引用都换了）
@@ -296,84 +463,94 @@ function createProject(name, data) {
     return id;
 }
 
-/*function switchProject(id) {
-    if (!id) return;
-    if (id === getCurrentProjectId()) return;
+// 实时保存模式下，把项目从 IDB 迁回 LS；满了就把 LS 里最大的项目挤到 IDB
+async function _tryMigrateToLs(pid, data) {
+    if (!pid || !data) return false;
+    // 只在实时保存模式下自动迁移
+    if (state.settings.autoSave === false) return false;
+    if ((state.settings.autoSaveInterval || 0) !== 0) return false;
 
-    const prevSuppressUndo = state._suppressUndo;
-    state._suppressUndo = true;
-    try {
-        state._undoStack = [];
-        state._redoStack = [];
-        saveCurrentToProject();
-        setCurrentProjectId(id);
-        const data = loadProjectData(id);
-        if (data) restoreData(data);
-        else if (typeof newProject === 'function') newProject();
-    } finally {
-        state._suppressUndo = prevSuppressUndo;     // 保证复位
-    }
-
-    if (state.drawMode == 'brush') {
-    document.getElementById('toolSingle').classList.remove('active');
-    document.getElementById('toolBrush').classList.add('active');
-    } else {
-        document.getElementById('toolSingle').classList.add('active');
-        document.getElementById('toolBrush').classList.remove('active');
-    }
-
-    if (typeof saveCache === 'function') saveCache();
-    // 切换完成后，清理一次
-    if (typeof _cleanupLocalStorageGarbage === 'function') {
-        _cleanupLocalStorageGarbage();
-    }
     const store = loadProjectStore();
-    const proj = store.projects.find(p => p.id === id);
-    showToast(`已切换到项目：${proj ? (proj.name || '(未命名)') : '(未命名)'}`);
-}*/
-function switchProject(id) {
+    const proj = store.projects.find(p => p.id === pid);
+    if (!proj) return false;
+
+    const compressed = compressDataForStorage(data);
+    const json = JSON.stringify(compressed);
+
+    // ① 直接写
+    if (_tryWriteLs(pid, json)) {
+        proj.storage = 'localStorage';
+        saveProjectStore(store);
+        _projectIdbDelete(pid).catch(() => {});
+        showToast(`✅ 已把「${proj.name || '(未命名)'}」迁回 localStorage`);
+        return true;
+    }
+
+    // ② 腾空间：把 LS 里最大的项目挤到 IDB
+    const lsProjects = _listLsProjectsBySize().filter(x => x.pid !== pid);
+    if (lsProjects.length === 0) return false;
+
+    let succeeded = false;
+    let evicted = [];
+    for (let i = 0; i < Math.min(3, lsProjects.length); i++) {
+        const victim = lsProjects[i];
+        if (!_moveProjectToIdb(victim.pid)) continue;
+        evicted.push(victim.name);
+        // 再次尝试
+        if (_tryWriteLs(pid, json)) {
+            proj.storage = 'localStorage';
+            saveProjectStore(store);
+            _projectIdbDelete(pid).catch(() => {});
+            succeeded = true;
+            break;
+        }
+    }
+
+    if (succeeded) {
+        showToast(`✅ 已把「${proj.name}」迁回 LS；移出：${evicted.join('、')}`);
+        return true;
+    }
+
+    // ③ 全部失败 → 留在 IDB
+    showToast(`⚠️ localStorage 空间不足，「${proj.name}」保留在 IDB`);
+    return false;
+}
+
+async function switchProject(id) {
     if (!id) return;
     if (id === getCurrentProjectId()) return;
 
-    // 1. 强制解除大项目限制，确保切换前能把旧数据强行尝试存下来
     const wasLarge = state._isLargeProject;
-    state._isLargeProject = false; 
-    saveCurrentToProject(); 
-    
-    // 2. 切换 ID 前彻底清空当前的内存状态（防止残留）
+    state._isLargeProject = false;
+    saveCurrentToProject();
+
     state._suppressUndo = true;
     state._undoStack = [];
     state._redoStack = [];
 
-    // 3. 切换并导入新数据
     setCurrentProjectId(id);
-    
-    // 切换后默认重置大项目标志，新项目重新开始
-    state._isLargeProject = false; 
+    state._isLargeProject = false;
 
-    const data = loadProjectData(id);
-    
-    // 4. 无论如何，先把内存清空为默认状态
-    if (typeof newProject === 'function') {
-        newProject(); 
-    }
-    
-    // 5. 然后再把 B 的数据盖上去
-    if (data) {
-        restoreData(data);
-    }
+    // ★ 用 async 读取（LS 优先，IDB 兜底）
+    const data = await loadProjectDataAsync(id);
 
-    // 6. 恢复环境，存下新项目的数据
+    if (typeof newProject === 'function') newProject();
+    if (data) restoreData(data);
+
     state._suppressUndo = false;
     if (typeof saveCache === 'function') saveCache();
 
-    // 7. 清理历史遗留垃圾
+    // ★ 新增：如果是 IDB 项目且当前是实时保存模式，尝试迁回 LS
+    const store = loadProjectStore();
+    const proj = store.projects.find(p => p.id === id);
+    if (proj && proj.storage === 'idb' && data) {
+        await _tryMigrateToLs(id, data);
+    }
+
     if (typeof _cleanupLocalStorageGarbage === 'function') {
         _cleanupLocalStorageGarbage();
     }
 
-    const store = loadProjectStore();
-    const proj = store.projects.find(p => p.id === id);
     showToast(`已切换到项目：${proj ? (proj.name || '(未命名)') : '(未命名)'}`);
 }
 
@@ -386,7 +563,7 @@ async function exportProjectZip(id) {
 
     const store = loadProjectStore();
     const proj = store.projects.find(p => p.id === id);
-    const baseName = (data.level && data.level.name) || (proj && proj.name) || 'project';
+    const baseName = data.outputFileName || (data.level && data.level.name) || (proj && proj.name) || 'project';
     const zip = new JSZip();
 
     // XML
@@ -505,6 +682,12 @@ function renderProjectList() {
                     </div>
                 </div>
                 <div style="display:flex; gap:6px;" onclick="event.stopPropagation();">
+                    ${p.storage === 'idb' 
+                        ? `<span class="pm-badge" style="font-size:11px;color:#b45309;padding:1px 6px;border:1px solid #b45309;">🗄 IDB</span>` 
+                        : `<span class="pm-badge" style="font-size:11px;color:#0067c0;padding:1px 6px;border:1px solid #0067c0;">💾 本地</span>`}
+                    ${p.storage === 'idb' 
+                        ? `<button onclick="event.stopPropagation(); PM.migrate('${p.id}')" title="尝试迁回 localStorage" class="btn-sm" style="width:auto; flex-shrink:0;">⬆ 迁回</button>` 
+                        : ''}
                     <button onclick="PM.duplicate('${p.id}')" title="创建副本" class="btn-sm" style="width: auto; display: inline-block; flex-shrink: 0;">📋 副本</button>
                     <button onclick="PM.exportZip('${p.id}')" title="导出 ZIP" class="btn-sm" style="width: auto; display: inline-block; flex-shrink: 0;">⬇ ZIP</button>
                     <button onclick="PM.remove('${p.id}')" title="删除" class="btn-sm btn-danger" style="width: auto; display: inline-block; flex-shrink: 0;">🗑 删除</button>
@@ -611,6 +794,35 @@ window.addEventListener('beforeunload', (e) => {
 window.PM = {
     open: openProjectManager,
     close: closeProjectManager,
+    switch(id) { switchProject(id).then(() => renderProjectList()); },
+    remove(id) { deleteProject(id); renderProjectList(); },
+    duplicate(id) { duplicateProjectFromUI(id); },
+    exportZip(id) { exportProjectZip(id); },
+    sync() { saveCurrentToProject(); },
+    
+    async migrate(id) {
+        const data = await loadProjectDataAsync(id);
+        if (!data) { showToast('项目数据为空'); return; }
+        const ok = await _tryMigrateToLs(id, data);
+        if (!ok) showToast('迁移失败：localStorage 空间不足');
+        renderProjectList();
+    },
+    
+    captureCurrentData,
+    createProject,
+    setCurrentProjectId,
+    getCurrentProjectId,
+    saveCurrentToProject,
+    switchProject,
+    deleteProject,
+    restoreData,
+    loadProjectDataAsync,
+    loadStore: loadProjectStore,
+    saveStore: saveProjectStore,
+};
+/*window.PM = {
+    open: openProjectManager,
+    close: closeProjectManager,
     switch(id) {
         if (state._idbRestorePending) { showToast('正在从 IDB 恢复，请稍候'); return; }
         switchProject(id); renderProjectList();
@@ -639,6 +851,6 @@ window.PM = {
     restoreData,
     loadStore: loadProjectStore,
     saveStore: saveProjectStore,
-};
+};*/
 
 })();

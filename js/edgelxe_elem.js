@@ -985,6 +985,12 @@ function applyLevel() {
     const useAngleEl = document.getElementById('levelUseAngle');
     const useAngle = useAngleEl ? useAngleEl.checked : false;
 
+    // 读取输出名与 ModelTheme 勾选
+    const outputNameInput = document.getElementById('levelOutputName');
+    const newOutputName = outputNameInput ? outputNameInput.value.trim() : '';
+    const useModelThemeEl = document.getElementById('levelUseModelTheme');
+    const useModelTheme = useModelThemeEl ? useModelThemeEl.checked : false;
+
     // ============ 2. 抓取 before，应用新属性 ============
     const beforeLevel = _cloneDeep(state.level);
     const oldSize = { w: state.level.size.w, l: state.level.size.l, h: state.level.size.h };
@@ -1014,6 +1020,11 @@ function applyLevel() {
             delete state.level.modelTheme;
         }
         state.levelUseAngle = useAngle;
+
+        // 应用输出名与 ModelTheme 勾选
+        state.outputFileName = newOutputName;
+        state.levelUseModelTheme = useModelTheme;
+        if (!useModelTheme) delete state.level.modelTheme;   // 不勾选 → 删字段，XML 不输出
 
         // ============ 3. 处理尺寸变化（如有） ============
         if (isSizeChanged) {

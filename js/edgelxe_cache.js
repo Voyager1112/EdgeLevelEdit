@@ -51,6 +51,8 @@ function doRealSaveCache() {
         drawMode: state.drawMode, staticColor: state.staticColor,
         autoName: state.autoName, keepPrevProps: state.keepPrevProps,
         canvasEditMode: state.canvasEditMode, levelUseAngle: state.levelUseAngle,
+        levelUseModelTheme: state.levelUseModelTheme,
+        outputFileName: state.outputFileName,
         _idCounters: state._idCounters, nextIdCounter: state.nextIdCounter,
         unknownElements: state.unknownElements
         // ★ 不写 _idbMode → 写入即代表退出 IDB
@@ -239,6 +241,8 @@ function _finishLoadCache() {
     if (state.canvasEditMode === undefined) state.canvasEditMode = 'select';
     if (state.staticColor === undefined) state.staticColor = null;
     if (state.levelUseAngle === undefined) state.levelUseAngle = false;
+    if (state.levelUseModelTheme === undefined) state.levelUseModelTheme = false;
+    if (state.outputFileName === undefined) state.outputFileName = '';
     if (!state.currentChunk) state.currentChunk = { x: 0, y: 0 };
     if (!state.unknownElements) state.unknownElements = [];
     if (state.nextIdCounter === undefined) state.nextIdCounter = 1;
@@ -335,6 +339,8 @@ function loadCache() {
                 if (meta.keepPrevProps !== undefined) state.keepPrevProps = meta.keepPrevProps;
                 if (meta.canvasEditMode !== undefined) state.canvasEditMode = meta.canvasEditMode;
                 if (meta.levelUseAngle !== undefined) state.levelUseAngle = meta.levelUseAngle;
+                if (meta.levelUseModelTheme !== undefined) state.levelUseModelTheme = meta.levelUseModelTheme;
+                if (meta.outputFileName !== undefined) state.outputFileName = meta.outputFileName;
                 if (meta._idCounters) state._idCounters = meta._idCounters;
                 if (meta.nextIdCounter !== undefined) state.nextIdCounter = meta.nextIdCounter;
                 if (meta.unknownElements) state.unknownElements = meta.unknownElements;
@@ -705,6 +711,15 @@ async function _restoreFromIdbAsync() {
             return false;
         }
         // ... 原有恢复逻辑 ...
+        if (window.PM && typeof window.PM.restoreData === 'function') {
+            window.PM.restoreData(backup);
+        } else {
+            _manualRestoreBackup(backup);
+        }
+        // 补 restoreData / fallback 都可能漏掉的
+        if (typeof _recalcIdCounters === 'function') _recalcIdCounters();
+        if (typeof _syncToolbarCheckboxes === 'function') _syncToolbarCheckboxes();
+        if (typeof _markAllDirty === 'function') _markAllDirty();
 
         state._idbRestorePending = false;
         state._hasUnsavedChanges = false;

@@ -13,6 +13,10 @@ function init() {
     if (!state.settings.chunkSize) state.settings.chunkSize = 100;
     if (!state.settings.chunkThreshold) state.settings.chunkThreshold = 100;
 
+    // ★ 新字段默认值（旧缓存/首次加载兜底）
+    if (state.levelUseModelTheme === undefined) state.levelUseModelTheme = false;
+    if (state.outputFileName === undefined) state.outputFileName = '';
+
 	if (state.staticColor) {
 		const colorPicker = document.getElementById('staticColorPicker');
 		const hex = '#' + [state.staticColor.r, state.staticColor.g, state.staticColor.b].map(c => c.toString(16).padStart(2, '0')).join('');
@@ -39,7 +43,9 @@ function init() {
         state.cameraTriggers.push(demo[6]);
         state.buttons.push(demo[7]);
         state.nextIdCounter = 10;
-
+        state.outputFileName = '';
+        state.levelUseModelTheme = false;
+        
         // ★ 修复：用 getOrCreateLayer 按需创建第 0 层，并做边界保护
         const layer0 = getOrCreateLayer(0);
         if (layer0) {
@@ -868,6 +874,19 @@ B 通道（模型高度）
             el.addEventListener('change', () => {
                 try { applyLevel(); } catch (e) { console.error(e); }
             });
+        });
+    })();
+    
+    // 同步输出名按钮
+    (function initSyncOutputName() {
+        const btn = document.getElementById('syncOutputNameBtn');
+        if (!btn) return;
+        btn.addEventListener('click', () => {
+            state.outputFileName = state.level.name || '';
+            const input = document.getElementById('levelOutputName');
+            if (input) input.value = state.outputFileName;
+            saveCache();
+            showToast('已同步输出名为关卡名');
         });
     })();
     

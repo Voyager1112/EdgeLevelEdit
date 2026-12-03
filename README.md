@@ -75,13 +75,14 @@ npm run build
 ```
 
 ###数据位置
-程序数据全部保存于(main.js目录)/node_modules/electron/dist/electron.exe或构建后程序(EdgeLevelEdit.exe)的同目录下。
 
-关卡项目数据
-(exe目录)/EdgeEditor_Data
+程序数据全部保存于 `(main.js目录)/node_modules/electron/dist/electron.exe` 或构建后程序 `EdgeLevelEdit.exe` 的同目录下。
 
-其他数据(包括关卡管理器中记录的游戏路径)
-(exe目录)/Editor_Data
+关卡项目数据：
+`(exe目录)/EdgeEditor_Data`
+
+其他数据(包括关卡管理器中记录的游戏路径)：
+`(exe目录)/Editor_Data`
 
 
 
@@ -136,8 +137,10 @@ npm run build
 
 - [JSZip](https://stuk.github.io/jszip/) - ZIP 文件的解压与打包
 
+### 附录
 
-
+KeyEvent_recorder.exe SHA256: 
+`6ADC920E55A7E9F8F90D9E3C92E2CCAC0A560A3EFBD008F7C527B153DB189F45`
 
 ---
 
