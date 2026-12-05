@@ -9,70 +9,6 @@ function _htmlToNodes(html) {
     return Array.from(wrap.children);
 }
 
-// 普通元素（非 buttonsequence）：原 updateElemList 里的 html 拼接逻辑搬过来
-function _renderNormalElemItem(item) {
-    const active = (state.selectedElement && state.selectedElement.type === item.type &&
-                    state.selectedElement.id === item.id) ? 'active' : '';
-    let extraButtons = '';
-
-    if (item.type === 'checkpoint') {
-        const idx = state.checkpoints.findIndex(c => c.id === item.id);
-        if (idx !== -1) {
-            extraButtons = `
-                <button class="btn-sm" onclick="event.stopPropagation(); moveCheckpoint(${idx}, -1)" style="margin-left:4px;">↑</button>
-                <button class="btn-sm" onclick="event.stopPropagation(); moveCheckpoint(${idx}, 1)" style="margin-left:2px;">↓</button>
-            `;
-        }
-    }
-
-    return `<div class="elem-item ${active}" onclick="selectElement('${item.type}', '${item.id}')">
-                <span>${item.desc}</span>
-                ${extraButtons}
-            </div>`;
-}
-
-// buttonsequence 复合块：父项 + 展开的子按钮，作为单一更新单元
-function _renderButtonSequenceBlock(item, seq, movingPosMap) {
-    const active = (state.selectedElement && state.selectedElement.type === 'buttonsequence' &&
-                    state.selectedElement.id === item.id) ? 'active' : '';
-    const expanded = state.expandedSequences && state.expandedSequences[item.id];
-    const hasChildren = seq.buttons && seq.buttons.length > 0;
-
-    let html = `<div class="elem-item ${active}" onclick="selectElement('${item.type}', '${item.id}')">
-        <span>${item.desc}</span>
-        ${hasChildren ? `<button class="btn-sm" onclick="event.stopPropagation(); toggleSequenceExpand('${item.id}')" 
-                                title="${expanded ? '收起' : '展开'}" style="margin-left:4px;">${expanded ? '▼' : '◀'}</button>` : ''}
-    </div>`;
-
-    if (hasChildren && expanded) {
-        seq.buttons.forEach((btn, idx) => {
-            const subActive = (state.selectedElement &&
-                               state.selectedElement.type === 'seqbutton' &&
-                               state.selectedElement.id === btn.id) ? 'active' : '';
-            const dispId = btn.xmlId ? `${btn.id}(${btn.xmlId})` : btn.id;
-            let subMpStr = btn.movingPlatformID ? `[${btn.movingPlatformID}]` : '';
-            let subCoordStr = '';
-            if (btn.movingPlatformID) {
-                const pos = movingPosMap[btn.movingPlatformID];
-                subCoordStr = pos ? `${pos.x},${pos.y},${pos.z}` : '?';
-            } else if (btn.position) {
-                subCoordStr = `${btn.position.x},${btn.position.y},${btn.position.z}`;
-            } else {
-                subCoordStr = '-';
-            }
-            html += `<div class="elem-item ${subActive}" 
-                          style="padding-left:22px;font-size:11px;"
-                          onclick="selectElement('seqbutton', '${btn.id}')">
-                <span>↳ #${idx+1} ${dispId} ${subMpStr} (${subCoordStr})</span>
-                <span style="display:flex;gap:2px;">
-                    <button class="btn-sm" onclick="event.stopPropagation(); moveSeqButtonInList('${item.id}', ${idx}, -1)">↑</button>
-                    <button class="btn-sm" onclick="event.stopPropagation(); moveSeqButtonInList('${item.id}', ${idx}, 1)">↓</button>
-                </span>
-            </div>`;
-        });
-    }
-    return html;
-}
 // 工具函数
 function showToast(msg) {
 	toastEl.textContent = msg;
@@ -536,7 +472,7 @@ function changeLayer() {
   if (z < minZ) z = minZ; else if (z > maxZ) z = maxZ;
   const old = state.currentLayer;
   if (z === old) { layerInput.value = z; return; }
-  _recordStep({ kind: 'layer', before: old, after: z });   // ★
+  //_recordStep({ kind: 'layer', before: old, after: z });   // ★
   state.currentLayer = z; layerInput.value = z; state.selectedElement = null;
   requestRender(); updatePanel(); updateElemList();
 }

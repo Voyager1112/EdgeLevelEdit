@@ -231,7 +231,7 @@ function _finishLoadCache() {
     if (state.settings.autoSaveInterval === undefined) state.settings.autoSaveInterval = 0;
     if (state.settings.enableCompression === undefined) state.settings.enableCompression = true;
     if (!state.settings.chunkSize) state.settings.chunkSize = 100;
-    if (!state.settings.chunkThreshold) state.settings.chunkThreshold = 500;
+    if (!state.settings.chunkThreshold) state.settings.chunkThreshold = 100;
 
     // ---- 其他默认值 ----
     if (!state._idCounters) state._idCounters = {};

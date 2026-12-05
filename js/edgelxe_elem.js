@@ -146,7 +146,7 @@ const state = {
         useCustomExportDir: false,  // ★ 新增
         customExportPath: '',       // ★ 新增
         chunkSize: 100,       // ★ 新增
-        chunkThreshold: 500,  // ★ 
+        chunkThreshold: 100,  // ★ 
         autoJumpChunk: true,   // ★ 新增：点击元素是否自动跳区块
         autoJumpLayer: false,  // ★ 新增：点击元素是否自动跳层
     },
@@ -225,16 +225,6 @@ const UNDO_MAX_STEPS = 100;
 
 function _cloneDeep(o) { return JSON.parse(JSON.stringify(o)); }
 
-function _recordStep(step) {
-	//if (state._suppressUI) return;
-    if (state._suppressUndo) return;
-	if (!state._undoStack) state._undoStack = [];
-	if (!state._redoStack) state._redoStack = [];
-	state._undoStack.push(step);
-	if (state._undoStack.length > UNDO_MAX_STEPS) state._undoStack.shift();
-	state._redoStack.length = 0;
-}
-
 // 画笔/添加模式 session：把 session 期间的所有步骤合成一条 batch
 // 用法：mousedown/touchstart 时 state._sessionMarker = 当前栈长度
 //      handleCanvasLeave 时 _flushSessionUndo()
@@ -247,6 +237,10 @@ function _flushSessionUndo() {
     if (n <= 1) return;   // 0 或 1 条无需合并（1 条 = 只画了一格，独立撤销合理）
     const items = state._undoStack.splice(marker, n);
     state._undoStack.push({ kind: 'batch', items });
+    // ★ 新增：session 期间累积的 step 可能撑爆上限，现在统一截断
+    while (state._undoStack.length > UNDO_MAX_STEPS) {
+        state._undoStack.shift();
+    }
     // _redoStack 已被 _recordStep 每次清空，无需处理
 }
 
@@ -262,11 +256,16 @@ function _recordStep(step) {
         return;
     }
     
-    // ... 原有逻辑（push 到 state._undoStack）...
     if (!state._undoStack) state._undoStack = [];
     if (!state._redoStack) state._redoStack = [];
     state._undoStack.push(step);
-    if (state._undoStack.length > UNDO_MAX_STEPS) state._undoStack.shift();
+    //if (state._undoStack.length > UNDO_MAX_STEPS) state._undoStack.shift();
+    // ★ session 中不截断，让 _flushSessionUndo 结束后统一截断
+    //   （否则批量操作前半段会被 shift 丢失）
+    const inSession = (state._sessionMarker !== null && state._sessionMarker !== undefined);
+    if (!inSession && state._undoStack.length > UNDO_MAX_STEPS) {
+        state._undoStack.shift();
+    }
     state._redoStack.length = 0;
 }
 

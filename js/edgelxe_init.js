@@ -1013,6 +1013,7 @@ B 通道（模型高度）
                             <div style="display:flex; align-items:center; gap:4px;">
                                 倍数:<input type="number" id="miniMapZoomInput" value="${state.settings.miniMapZoom || 1}" min="0.1" max="50" step="0.1" style="width:45px; height:18px; padding:0 2px; font-size:11px;">
                             </div>
+                            <button id="miniMapRstSclBtn" class="btn-sm" style="height:18px; width:18px; padding:0 0px;">↺</button>
                             <button id="miniMapLocateBtn" class="btn-sm" style="height:20px; padding:0 6px;">🎯 定位红框</button>
                         </div>
                         
@@ -1103,17 +1104,32 @@ B 通道（模型高度）
                 requestMiniMapRender();
             });
 
-
+            document.getElementById('miniMapRstSclBtn').addEventListener('click', () => {
+                zoomInput.value = 1;
+                state.settings.miniMapZoom = 1;
+                // 重置平移，让视图居中
+                state.settings.miniMapPanX = 0;
+                state.settings.miniMapPanY = 0;
+                saveSettingsOnly();
+                requestMiniMapRender();
+            });
             // ★ 定位红框按钮（改为让小地图以红框为中心显示）
             document.getElementById('miniMapLocateBtn').addEventListener('click', () => {
                 const chunkSize = state.settings.chunkSize || 100;
+                
                 const cMinX = state.currentChunk.x * chunkSize;
                 const cMinY = state.currentChunk.y * chunkSize;
-                // 红框中心坐标
-                const cx = cMinX + chunkSize / 2;
-                const cy = cMinY + chunkSize / 2;
 
                 const range = state.canvasRange;
+                
+                // ★ 原红框中心
+                let cx = cMinX + chunkSize / 2;
+                let cy = cMinY + chunkSize / 2;
+                
+                if (range.maxX < state.settings.chunkThreshold && range.maxY < state.settings.chunkThreshold) {
+                    cx = range.maxX / 2;
+                    cy = range.maxY / 2;
+                }
                 const globalW = Math.max(1, range.maxX - range.minX + 1);
                 const globalH = Math.max(1, range.maxY - range.minY + 1);
                 // 地图真实中心坐标
