@@ -71,7 +71,7 @@ function renderGrid() {
     let minY = realMinY, maxY = realMaxY;
 
     // ★ 核心：判断是否启用分块
-    if (totalW > threshold || totalH > threshold) {
+    if (totalW >= threshold || totalH >= threshold) {
         let cMinX = state.currentChunk.x * chunkSize;
         let cMaxX = cMinX + chunkSize - 1;
         let cMinY = state.currentChunk.y * chunkSize;
@@ -381,7 +381,7 @@ function renderMiniMap() {
     const totalH = range.maxY - range.minY + 1;
     const threshold = state.settings.chunkThreshold || 100; // 启用分块阈值
     
-    if (totalW > threshold || totalH > threshold) {
+    if (totalW >= threshold || totalH >= threshold) {
         const chunkSize = state.settings.chunkSize || 100;
         const cMinX = state.currentChunk.x * chunkSize;
         const cMinY = state.currentChunk.y * chunkSize;

@@ -1126,9 +1126,16 @@ B 通道（模型高度）
                 let cx = cMinX + chunkSize / 2;
                 let cy = cMinY + chunkSize / 2;
                 
-                if (range.maxX < state.settings.chunkThreshold && range.maxY < state.settings.chunkThreshold) {
-                    cx = range.maxX / 2;
-                    cy = range.maxY / 2;
+                // ★ 用"尺寸"判断：尺寸 < 阈值 = 整关（不开启分块）
+                const levelW = range.maxX - range.minX + 1;
+                const levelH = range.maxY - range.minY + 1;
+                
+                if (levelW < state.settings.chunkThreshold && levelH < state.settings.chunkThreshold) {
+                    //cx = range.maxX / 2;
+                    //cy = range.maxY / 2;
+                    // 整关：中心 = 关卡中心（考虑 minX/minY，负坐标也正确）
+                    cx = (range.maxX + range.minX) / 2;
+                    cy = (range.maxY + range.minY) / 2;
                 }
                 const globalW = Math.max(1, range.maxX - range.minX + 1);
                 const globalH = Math.max(1, range.maxY - range.minY + 1);
