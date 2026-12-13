@@ -61,7 +61,7 @@ function updateHoverHelperOnly(highlightKey, hitMesh, instanceId) {
         if (typeStr === 'seqbutton') {
             const btn = state.buttonSequences.flatMap(s => s.buttons || []).find(b => b.id === item.data.id);
             if (btn && btn.movingPlatformID) {
-                center.y = item.y - 0.04; // 如果绑定了移动平台，需要补偿 button 的高度
+                center.y = item.y; // 如果绑定了移动平台，需要补偿 button 的高度
             }
         }
         
@@ -1024,38 +1024,39 @@ function render3D() {
 	const exit = state.level.exit;
 	const maxLayer = getLayerRange().maxZ;
 	if (spawn && state.visibility.spawn) {
-		if (spawn.x >= 0 && spawn.x < w && spawn.y >= 0 && spawn.y < l) {
-			let spawnZ = spawn.z;
-			if (!isFinite(spawnZ)) spawnZ = 0;
-			if (spawnZ < 0) spawnZ = 0;
-			if (spawnZ >= h) spawnZ = h;
-            const spawnCone = new THREE.Mesh(_sharedGeos.spawnCone, matPool.spawnCone);
-			spawnCone.rotation.x = Math.PI;
-			spawnCone.position.set(
-				spawn.x - centerX + 0.5,
-				spawnZ + 0.5,
-				spawn.y - centerZ + 0.5
-			);
-			spawnCone.castShadow = true;
-			spawnCone.receiveShadow = true;
-			threeScene.add(spawnCone);
-			threeObjects.push(spawnCone);
-			meshToElement.set(spawnCone, { type: 'spawn', id: 'spawn' });
-			const yMin = -20;
-			const yMax = maxLayer + 20;
-			const linePoints = [
-				new THREE.Vector3(spawn.x - centerX + 0.5, yMin, spawn.y - centerZ + 0.5),
-				new THREE.Vector3(spawn.x - centerX + 0.5, yMax, spawn.y - centerZ + 0.5)
-			];
-			const lineGeo = new THREE.BufferGeometry().setFromPoints(linePoints);
-			const lineMat = new THREE.LineBasicMaterial({
-				color: 0x44dd88,
-				transparent: true,
-				opacity: 0.25
-			});
-			const line = new THREE.Line(lineGeo, lineMat);
-			_lineGroup.add(line);
-		}
+		//if (spawn.x >= 0 && spawn.x < w && spawn.y >= 0 && spawn.y < l) {
+        let spawnZ = spawn.z;
+        if (!isFinite(spawnZ)) spawnZ = 0;
+        if (spawnZ < 0) spawnZ = 0;
+        //if (spawnZ >= h) spawnZ = h;
+        const spawnCone = new THREE.Mesh(_sharedGeos.spawnCone, matPool.spawnCone);
+        spawnCone.rotation.x = Math.PI;
+        spawnCone.position.set(
+            spawn.x - centerX + 0.5,
+            spawnZ + 0.5,
+            spawn.y - centerZ + 0.5
+        );
+        spawnCone.castShadow = true;
+        spawnCone.receiveShadow = true;
+        threeScene.add(spawnCone);
+        threeObjects.push(spawnCone);
+        meshToElement.set(spawnCone, { type: 'spawn', id: 'spawn' });
+        const yMin = -20;
+        //const yMax = maxLayer + 20;
+        const yMax = Math.max(spawnZ, maxLayer) + 20;
+        const linePoints = [
+            new THREE.Vector3(spawn.x - centerX + 0.5, yMin, spawn.y - centerZ + 0.5),
+            new THREE.Vector3(spawn.x - centerX + 0.5, yMax, spawn.y - centerZ + 0.5)
+        ];
+        const lineGeo = new THREE.BufferGeometry().setFromPoints(linePoints);
+        const lineMat = new THREE.LineBasicMaterial({
+            color: 0x44dd88,
+            transparent: true,
+            opacity: 0.25
+        });
+        const line = new THREE.Line(lineGeo, lineMat);
+        _lineGroup.add(line);
+		//}
 	}
 	if (exit && state.visibility.exit) {
 		if (exit.x >= 0 && exit.x < w && exit.y >= 0 && exit.y < l) {
@@ -1175,7 +1176,7 @@ function render3D() {
 
                             const btn = state.buttonSequences.flatMap(s => s.buttons || []).find(b => b.id === sel.id);
                             if (btn && btn.movingPlatformID) posY = coord.z - 0.01 + (sizeY / 2);
-                            else posY = coord.z + 0.5;
+                            else posY = coord.z + 0.03;
                         }
                     }
                     box = new THREE.Box3(

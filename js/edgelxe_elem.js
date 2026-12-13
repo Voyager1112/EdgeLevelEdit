@@ -55,7 +55,12 @@ function ensureScriptLoaded() {
 		document.head.appendChild(script3);
 	}
 }
-
+function escapeHtml(s) {
+    if (s == null) return '';
+    return String(s).replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+}
 const state = {
 	level: {
 		id: '10001',
@@ -217,6 +222,13 @@ function _recalcStaticCounts() {
     }
     state._staticCounts = counts;
 }
+
+window.getSubMPs = function(parentId) {
+    return state.movingPlatforms.filter(m => m._parentOtcube === parentId);
+};
+window.getSubBtns = function(parentId) {
+    return state.buttons.filter(b => b._parentOtcube === parentId);
+};
 
 // ============================================================
 // ★ 撤销/重做 + 空间索引增量 + 缓存脏标记
@@ -944,7 +956,7 @@ function initStaticBlocks() {
 function applyLevel() {
     // ============ 1. 读取并校验（原逻辑不变） ============
     const id = levelIdInput.value.trim() || '10001';
-    const name = levelNameInput.value.trim() || 'MyLevel';
+    const name = levelNameInput.value.trim();
     const timeStr = levelTimeInput.value;
     const times = timeStr.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
     if (times.length !== 5) { showToast('时间阈值必须为5个数字'); return; }
@@ -1408,6 +1420,27 @@ function getElementCoord(type, id) {
         if (sel && sel.type === 'static' && sel.staticCoord) return sel.staticCoord;
         return null;
     }
+
+    // seqbutton 不在 arrays 中，先单独处理
+    if (type === 'seqbutton') {
+        for (const seq of state.buttonSequences) {
+            const btn = seq.buttons ? seq.buttons.find(b => b.id === id) : null;
+            if (btn) {
+                if (btn.movingPlatformID) {
+                    const mp = state.movingPlatforms.find(m =>
+                        m.id === btn.movingPlatformID || m.xmlId === btn.movingPlatformID);
+                    if (mp) {
+                        const p = getMovingPos(mp);
+                        return { x: p.x, y: p.y, z: p.z + 1 };  // 贴着 mp 顶部
+                    }
+                } else if (btn.position) {
+                    return { x: btn.position.x, y: btn.position.y, z: btn.position.z };
+                }
+            }
+        }
+        return null;
+    }
+
     const arrays = {
         moving: state.movingPlatforms,
         falling: state.fallingPlatforms,
@@ -1425,35 +1458,19 @@ function getElementCoord(type, id) {
     if (!arr) return null;
     const elem = arr.find(e => e.id === id);
     if (!elem) return null;
+
     if (type === 'moving') {
         const p = getMovingPos(elem);
         return { x: p.x, y: p.y, z: p.z };
     } else if (type === 'button' && elem.movingPlatformID) {
-        const mp = state.movingPlatforms.find(m => m.id === elem.movingPlatformID || m.xmlId === elem.movingPlatformID);
+        const mp = state.movingPlatforms.find(m =>
+            m.id === elem.movingPlatformID || m.xmlId === elem.movingPlatformID);
         if (mp) {
             const p = getMovingPos(mp);
             return { x: p.x, y: p.y, z: p.z + 1 };
         }
     }
-    
-    if (type === 'seqbutton') {
-        for (const seq of state.buttonSequences) {
-            const btn = seq.buttons.find(b => b.id === id);
-            if (btn) {
-                if (btn.movingPlatformID) {
-                    const mp = state.movingPlatforms.find(m => m.id === btn.movingPlatformID || m.xmlId === btn.movingPlatformID);
-                    if (mp) {
-                        const p = getMovingPos(mp);
-                        return { x: p.x, y: p.y, z: p.z + 1 }; // 按钮贴在移动平台顶部
-                    }
-                } else if (btn.position) {
-                    return { x: btn.position.x, y: btn.position.y, z: btn.position.z };
-                }
-            }
-        }
-        return null;
-    }
-    
+
     if (elem.x !== undefined && elem.y !== undefined && elem.z !== undefined) {
         return { x: elem.x, y: elem.y, z: elem.z };
     }
@@ -1464,6 +1481,37 @@ function getElementCoord(type, id) {
 }
 
 function deleteElement(type, id) {
+    // 删 otcube 时级联删子元素
+    if (type === 'othercube') {
+        const subMPs = getSubMPs(id);
+        const subBtns = getSubBtns(id);
+        if (subMPs.length > 0 || subBtns.length > 0) {
+            _beginBatch();
+            try {
+                for (const m of subMPs) {
+                    const i = state.movingPlatforms.indexOf(m);
+                    if (i >= 0) {
+                        state.movingPlatforms.splice(i, 1);
+                        _recordStep({ kind: 'remove', array: state.movingPlatforms, index: i, target: m, effects: [], type: 'moving' });
+                        _removeFromIndex(m);
+                        _markDirty('moving');
+                    }
+                }
+                for (const b of subBtns) {
+                    const i = state.buttons.indexOf(b);
+                    if (i >= 0) {
+                        state.buttons.splice(i, 1);
+                        _recordStep({ kind: 'remove', array: state.buttons, index: i, target: b, effects: [], type: 'button' });
+                        _removeFromIndex(b);
+                        _markDirty('button');
+                    }
+                }
+            } finally {
+                _endBatch();
+            }
+        }
+    }
+    
 	// seqbutton：从所属序列删，整体当一条撤销
 	if (type === 'seqbutton') {
 		for (let seq of state.buttonSequences) {
@@ -2274,62 +2322,82 @@ window.updateButtonPos = function(id, axis, val) {
 
 // ===== OtherCube 子元素辅助 =====
 window.addOtherCubeSubMP = function(parentId) {
-	const parent = state.otherCubes.find(o => o.id === parentId);
-	if (!parent) return;
-	const before = _cloneDeep(parent);
-	if (!parent.subMovingPlatforms) parent.subMovingPlatforms = [];
-	parent.subMovingPlatforms.push({
-		autoStart: false, loopStartIndex: 0, fullBlock: true
-	});
-	_recordSet('othercube', parent, before);
-	updatePanel();
-	uniInterface();
-	showToast('已添加子 MovingPlatform');
+    const parent = state.otherCubes.find(o => o.id === parentId);
+    if (!parent) return;
+    if (getSubMPs(parentId).length >= 1) {
+        showToast('子 MP 最多只能有 1 个');
+        return;
+    }
+    const mode = parent.mode || 'AutoHide';
+    let mdx = 0, mdy = 0, mdz = 0;
+    if (mode === 'MoveAway') { mdx = parent.moveDirX ?? 0; mdy = parent.moveDirY ?? -1; mdz = parent.moveDirZ ?? 0; }
+    else if (mode === 'Hole') { mdx = parent.moveDirX ?? 0; mdy = parent.moveDirY ?? 0; mdz = parent.moveDirZ ?? 1; }
+    const tt2 = mode === 'MoveAway' ? 32000 : mode === 'Hole' ? 1 : 0;
+
+    const mpZ = parent.triggerZ - 1;   // 若 triggerZ 是 1 基则这样；0 基时改 parent.triggerZ
+
+    const newMP = {
+        id: generateInternalId('OCM'),
+        xmlId: '',
+        autoStart: false,
+        loopStartIndex: 0,
+        fullBlock: true,
+        waypoints: [
+            { x: parent.triggerX, y: parent.triggerY, z: mpZ, travelTime: 0, pauseTime: 0 },
+            { x: parent.triggerX + mdx, y: parent.triggerY + mdy, z: mpZ + mdz, travelTime: tt2, pauseTime: 0 }
+        ],
+        _parentOtcube: parentId
+    };
+    state.movingPlatforms.push(newMP);
+    _recordAdd('moving', state.movingPlatforms, newMP);
+    updatePanel(); updateElemList(); uniInterface();
+    showToast('已添加子 MP');
 };
 window.removeOtherCubeSubMP = function(parentId, idx) {
-	const parent = state.otherCubes.find(o => o.id === parentId);
-	if (!parent || !parent.subMovingPlatforms) return;
-	const before = _cloneDeep(parent);
-	parent.subMovingPlatforms.splice(idx, 1);
-	_recordSet('othercube', parent, before);
-	updatePanel();
-	uniInterface();
-	showToast('已删除子 MovingPlatform');
+    const subs = getSubMPs(parentId);
+    if (subs[idx]) deleteElement('moving', subs[idx].id);
 };
-window.updateOtherCubeSubMPProp = function(parentId, idx, key, val) {
+/*window.updateOtherCubeSubMPProp = function(parentId, idx, key, val) {
 	const parent = state.otherCubes.find(o => o.id === parentId);
 	if (!parent || !parent.subMovingPlatforms || idx >= parent.subMovingPlatforms.length) return;
 	const before = _cloneDeep(parent);
 	setField(parent.subMovingPlatforms[idx], key, val);
 	_recordSet('othercube', parent, before);
 	uniInterface();
-};
+};*/
 
 window.addOtherCubeSubButton = function(parentId) {
-	const parent = state.otherCubes.find(o => o.id === parentId);
-	if (!parent) return;
-	const before = _cloneDeep(parent);
-	if (!parent.subButtons) parent.subButtons = [];
-	parent.subButtons.push({
-		visible: false, disableCount: 0, mode: 'StayDown',
-		affectMoving: '', affectBumpers: '', triggerAchievements: '', affectButtons: ''
-	});
-	_recordSet('othercube', parent, before);
-	updatePanel();
-	uniInterface();
-	showToast('已添加子 Button');
+    const parent = state.otherCubes.find(o => o.id === parentId);
+    if (!parent) return;
+    if (getSubBtns(parentId).length >= 1) {
+        showToast('子 Button 最多只能有 1 个');
+        return;
+    }
+    const subMP = getSubMPs(parentId)[0];
+    const newBtn = {
+        id: generateInternalId('OCB'),
+        xmlId: '',
+        visible: false,
+        disableCount: 0,
+        mode: 'StayDown',
+        movingPlatformID: '',
+        affectMoving: subMP ? (subMP.xmlId || '') : '',
+        affectBumpers: '',
+        triggerAchievements: '',
+        affectButtons: '',
+        x: parent.triggerX, y: parent.triggerY, z: parent.triggerZ,
+        _parentOtcube: parentId
+    };
+    state.buttons.push(newBtn);
+    _recordAdd('button', state.buttons, newBtn);
+    updatePanel(); updateElemList(); uniInterface();
+    showToast('已添加子 Button');
 };
 window.removeOtherCubeSubButton = function(parentId, idx) {
-	const parent = state.otherCubes.find(o => o.id === parentId);
-	if (!parent || !parent.subButtons) return;
-	const before = _cloneDeep(parent);
-	parent.subButtons.splice(idx, 1);
-	_recordSet('othercube', parent, before);
-	updatePanel();
-	uniInterface();
-	showToast('已删除子 Button');
+    const subs = getSubBtns(parentId);
+    if (subs[idx]) deleteElement('button', subs[idx].id);
 };
-window.updateOtherCubeSubButtonProp = function(parentId, idx, key, val) {
+/*window.updateOtherCubeSubButtonProp = function(parentId, idx, key, val) {
 	const parent = state.otherCubes.find(o => o.id === parentId);
 	if (!parent || !parent.subButtons || idx >= parent.subButtons.length) return;
 	const before = _cloneDeep(parent);
@@ -2351,7 +2419,7 @@ window.updateOtherCubeSubButtonChecklist = function(parentId, idx, field, checkI
 	btn[field] = list.join(',');
 	_recordSet('othercube', parent, before);
 	uniInterface();
-};
+};*/
 
 window.clearKeyEvents = function(id, type) {
     const target = type === 'othercube' 
@@ -2746,7 +2814,7 @@ window.updateButtonSeqAffectData = function(seqId, field, checkId, value) {
     updatePanel();
 };
 
-window.updateOtherCubeProp = function(id, key, val) {
+/*window.updateOtherCubeProp = function(id, key, val) {
 	const m = state.otherCubes.find(p => p.id === id);
 	if (m) {
 		const before = _cloneDeep(m);
@@ -2758,6 +2826,32 @@ window.updateOtherCubeProp = function(id, key, val) {
 		}
 		uniInterface(); requestRender(); updatePanel();
 	}
+};*/
+window.updateOtherCubeProp = function(id, key, val) {
+    const m = state.otherCubes.find(p => p.id === id);
+    if (!m) return;
+    const before = _cloneDeep(m);
+
+    if (key === 'mode') {
+        m.mode = val;
+        // ★ 切换模式时重置 MoveDirection 到该模式默认值
+        if (val === 'MoveAway') {
+            m.moveDirX = 0; m.moveDirY = -1; m.moveDirZ = 0;
+        } else if (val === 'Hole') {
+            m.moveDirX = 0; m.moveDirY = 0; m.moveDirZ = 1;
+        } else {
+            m.moveDirX = 0; m.moveDirY = 0; m.moveDirZ = 0;
+        }
+    } else {
+        setField(m, key, val);
+    }
+
+    _recordSet('othercube', m, before);
+    if (['triggerX','triggerY','triggerZ','cubeX','cubeY','cubeZ'].includes(key)) {
+        expandCanvasRangeForPoint(m.triggerX, m.triggerY, m.triggerZ);
+        expandCanvasRangeForPoint(m.cubeX, m.cubeY, m.cubeZ);
+    }
+    uniInterface(); requestRender(); updatePanel();
 };
 
 window.updateDarkCubeProp = function(id, key, val) {

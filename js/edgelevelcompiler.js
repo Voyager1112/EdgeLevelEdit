@@ -356,9 +356,10 @@ function generateESO(xmlString, internalFileName) {
     return buffer;
 }
 
-function generateESOFromPngs(xmlDoc, pngs, theme, internalFileName, layeredMode, generateSnow) {
-    layeredMode = !!layeredMode; // 默认 false = 原模式
+function generateESOFromPngs(xmlDoc, pngs, theme, internalFileName, layeredMode, generateSnow, excludeSnowOpts) {
+    layeredMode = !!layeredMode;
     generateSnow = !!generateSnow;
+    excludeSnowOpts = excludeSnowOpts || null;
     const level = xmlDoc.documentElement;
     const sizeAttr = level.getAttribute('Size');
     const parts = sizeAttr.split('x').map(s => parseInt(s.trim(), 10));
@@ -427,15 +428,15 @@ function generateESOFromPngs(xmlDoc, pngs, theme, internalFileName, layeredMode,
     for (const arr of blocksByTheme) totalBlocks += arr.length;
     if (totalBlocks === 0) throw new Error('没有静态方块');
 
-    // ★ 新增：计算积雪坐标（支持满方块和半高块）
+    // ★ 计算积雪坐标（支持满方块和半高块）
     let snowBlocks = null;
     if (generateSnow) {
-        snowBlocks = new Map();   // key: "x,y" -> { z, h }
+        snowBlocks = new Map();
         for (let x = 0; x < W; x++) {
             for (let y = 0; y < L; y++) {
                 for (let z = H - 1; z >= 0; z--) {
                     const h = blocks3d[x][y][z];
-                    if (h > 0) { // ★ 支持半高块
+                    if (h > 0) {
                         const isExitArea = exitPoint && (z === exitPoint.z - 1) &&
                             Math.abs(x - exitPoint.x) <= 1 && Math.abs(y - exitPoint.y) <= 1;
                         if (!isExitArea) {
@@ -445,6 +446,141 @@ function generateESOFromPngs(xmlDoc, pngs, theme, internalFileName, layeredMode,
                     }
                 }
             }
+        }
+
+        // ★ 新增：排除上方有元素的雪格子
+        if (excludeSnowOpts && Array.isArray(excludeSnowOpts.types) && excludeSnowOpts.types.length > 0) {
+            const excluded = new Set();   // "x,y" keys
+
+            const addCoverage = (ex, ey, ez, rx, ry) => {
+                for (let dx = -rx; dx <= rx; dx++) {
+                    for (let dy = -ry; dy <= ry; dy++) {
+                        const k = `${ex + dx},${ey + dy}`;
+                        const snow = snowBlocks.get(k);
+                        if (snow && ez >= snow.z + 1) {
+                            excluded.add(k);
+                        }
+                    }
+                }
+            };
+
+            const parseVecAttr = (el, name) => {
+                const v = el.getAttribute(name);
+                if (!v) return null;
+                const p = v.split(',').map(s => parseInt(s.trim(), 10));
+                if (p.length < 3 || p.some(isNaN)) return null;
+                return { x: p[0], y: p[1], z: p[2] };
+            };
+            const parseRadius = (el) => {
+                const v = el.getAttribute('Radius');
+                if (!v) return { rx: 0, ry: 0 };
+                const p = v.split(',').map(s => parseInt(s.trim(), 10));
+                return { rx: p[0] || 0, ry: p[1] || 0 };
+            };
+
+            const types = new Set(excludeSnowOpts.types);
+            const levelEl = xmlDoc.documentElement;
+
+            const eachChild = (tag, fn) => {
+                for (const c of levelEl.children) {
+                    if (c.nodeName.toLowerCase() === tag) fn(c);
+                }
+            };
+
+            if (types.has('moving')) {
+                eachChild('movingplatform', mp => {
+                    const wp = mp.children[0];
+                    if (!wp) return;
+                    const p = parseVecAttr(wp, 'Position');
+                    if (p) addCoverage(p.x, p.y, p.z, 0, 0);
+                });
+            }
+            if (types.has('falling')) {
+                eachChild('fallingplatform', fp => {
+                    const p = parseVecAttr(fp, 'Position');
+                    if (p) addCoverage(p.x, p.y, p.z, 0, 0);
+                });
+            }
+            if (types.has('prism')) {
+                eachChild('prism', pr => {
+                    const p = parseVecAttr(pr, 'Position');
+                    if (p) addCoverage(p.x, p.y, p.z, 0, 0);
+                });
+            }
+            if (types.has('bumper')) {
+                eachChild('bumper', bp => {
+                    const p = parseVecAttr(bp, 'Position');
+                    if (p) addCoverage(p.x, p.y, p.z, 0, 0);
+                });
+            }
+            if (types.has('cameratrigger')) {
+                eachChild('cameratrigger', ct => {
+                    const p = parseVecAttr(ct, 'Position');
+                    if (!p) return;
+                    const { rx, ry } = parseRadius(ct);
+                    addCoverage(p.x, p.y, p.z, rx, ry);
+                });
+            }
+            if (types.has('checkpoint')) {
+                eachChild('checkpoint', cp => {
+                    const p = parseVecAttr(cp, 'Position');
+                    if (!p) return;
+                    const { rx, ry } = parseRadius(cp);
+                    addCoverage(p.x, p.y, p.z, rx, ry);
+                });
+            }
+            if (types.has('resizer')) {
+                eachChild('resizergrow', rz => {
+                    const p = parseVecAttr(rz, 'Position');
+                    if (!p) return;
+                    const { rx, ry } = parseRadius(rz);
+                    addCoverage(p.x, p.y, p.z, rx, ry);
+                });
+                eachChild('resizershrink', rz => {
+                    const p = parseVecAttr(rz, 'Position');
+                    if (!p) return;
+                    const { rx, ry } = parseRadius(rz);
+                    addCoverage(p.x, p.y, p.z, rx, ry);
+                });
+            }
+            if (types.has('othercube')) {
+                eachChild('othercube', oc => {
+                    const p = parseVecAttr(oc, 'PositionTrigger');
+                    if (!p) return;
+                    const { rx, ry } = parseRadius(oc);
+                    addCoverage(p.x, p.y, p.z, rx, ry);
+                });
+            }
+            if (types.has('darkcube')) {
+                eachChild('darkcube', dc => {
+                    const p = parseVecAttr(dc, 'PositionTrigger');
+                    if (!p) return;
+                    const { rx, ry } = parseRadius(dc);
+                    addCoverage(p.x, p.y, p.z, rx, ry);
+                });
+            }
+            if (types.has('button_visible') || types.has('button_hidden')) {
+                const addBtn = (btnEl) => {
+                    const p = parseVecAttr(btnEl, 'Position');
+                    if (!p) return;
+                    const vis = (btnEl.getAttribute('Visible') || 'True').toLowerCase();
+                    const isHidden = vis === 'false' || vis === 'null';
+                    if (isHidden && types.has('button_hidden')) addCoverage(p.x, p.y, p.z, 0, 0);
+                    else if (!isHidden && types.has('button_visible')) addCoverage(p.x, p.y, p.z, 0, 0);
+                };
+                eachChild('button', addBtn);
+                eachChild('buttonsequence', seq => {
+                    for (const c of seq.children) {
+                        if (c.nodeName.toLowerCase() === 'button') addBtn(c);
+                    }
+                });
+            }
+            if (types.has('exit')) {
+                const p = parseVecAttr(levelEl, 'ExitPoint');
+                if (p) addCoverage(p.x, p.y, p.z, 0, 0);
+            }
+
+            for (const k of excluded) snowBlocks.delete(k);
         }
     }
 
@@ -956,6 +1092,186 @@ class EdgeCompiler {
 			L.appendChild(newEl);
 		}
 	}
+
+    // ============ OtherCube 子 MP/Button 展开 ============
+    // 规则：
+    //   1. OtherCube 子 MP / Button 各自只能有 1 个，多余的忽略（只看第一个）
+    //   2. 只在 Mode !== AutoHide 时生效，AutoHide 忽略所有子 MP/Button
+    //   3. 未被忽略的看作普通 MP/Button，可以被外部引用
+    //   4. 非 AutoHide 模式自动生成 MP + Button，XML 里的属性覆盖默认值
+    //   5. Hole 模式：触发点 = 原触发点 − MoveDirection，编译和子元素都基于新触发点
+    expandOtherCubeChildren(L) {
+        const ocEls = Array.from(L.children).filter(e => e.nodeName.toLowerCase() === 'othercube');
+        if (ocEls.length === 0) return;
+
+        // ---- 收集所有已有 MP ID（用于自动生成不冲突的子 MP ID） ----
+        const existingMPIds = new Set();
+        for (const mpEl of Array.from(L.children).filter(e => e.nodeName.toLowerCase() === 'movingplatform')) {
+            const id = this.getAttrIgnoreCase(mpEl, 'ID');
+            if (id) existingMPIds.add(id);
+        }
+        // 也把 XML 子 MP 里的 ID 收集进来（避免生成冲突）
+        for (const ocEl of ocEls) {
+            for (const child of ocEl.children) {
+                if (child.nodeName.toLowerCase() === 'movingplatform') {
+                    const id = this.getAttrIgnoreCase(child, 'ID');
+                    if (id) existingMPIds.add(id);
+                }
+            }
+        }
+
+        let idCounter = 1;
+        const genMPId = () => {
+            let id;
+            do { id = 'nzoc' + idCounter++; } while (existingMPIds.has(id));
+            existingMPIds.add(id);
+            return id;
+        };
+
+        for (const ocEl of ocEls) {
+            const modeStr = (this.getAttrIgnoreCase(ocEl, 'Mode', 'AutoHide') || 'AutoHide').toLowerCase();
+            const isAH = modeStr === 'autohide';
+
+            // 收集子元素
+            const subMPs = Array.from(ocEl.children).filter(c => c.nodeName.toLowerCase() === 'movingplatform');
+            const subBtns = Array.from(ocEl.children).filter(c => c.nodeName.toLowerCase() === 'button');
+
+            // ---- 核心：不管什么模式，都从 OtherCube 移除子 MP/Button ----
+            // （OtherCube 的 BIN 结构不存子元素，它们要么展开成独立元素，要么丢弃）
+            for (const c of [...subMPs, ...subBtns]) {
+                ocEl.removeChild(c);
+            }
+
+            if (isAH) continue;   // AutoHide 模式不展开
+
+            // ---- 触发点 ----
+            const ptStr = this.getAttrIgnoreCase(ocEl, 'PositionTrigger');
+            if (!ptStr) { this.logErr('OtherCube 缺少 PositionTrigger'); continue; }
+            const pt = this.parseVec(ptStr);
+            if (!pt) { this.logErr('OtherCube PositionTrigger 格式错误'); continue; }
+
+            // ---- MoveDirection ----
+            const moveDirStr = this.getAttrIgnoreCase(ocEl, 'MoveDirection');
+            let moveDir;
+            if (moveDirStr) {
+                moveDir = this.parseVec(moveDirStr) || { x: 0, y: 0, z: 0 };
+            } else {
+                if (modeStr === 'moveaway') moveDir = { x: 0, y: -1, z: 0 };
+                else if (modeStr === 'hole') moveDir = { x: 0, y: 0, z: 1 };
+                else moveDir = { x: 0, y: 0, z: 0 };
+            }
+
+            // ---- Hole 模式：触发点前移 ----
+            let triggerPos = { x: pt.x, y: pt.y, z: pt.z };
+            if (modeStr === 'hole') {
+                triggerPos = {
+                    x: pt.x - moveDir.x,
+                    y: pt.y - moveDir.y,
+                    z: pt.z - moveDir.z
+                };
+                ocEl.setAttribute('PositionTrigger', `${triggerPos.x},${triggerPos.y},${triggerPos.z}`);
+            }
+
+            // ---- 生成默认 MP ----
+            const mpStartPos = { x: triggerPos.x, y: triggerPos.y, z: triggerPos.z };
+            const mpEndPos = {
+                x: mpStartPos.x + moveDir.x,
+                y: mpStartPos.y + moveDir.y,
+                z: mpStartPos.z + moveDir.z
+            };
+            let tt2 = 0;
+            if (modeStr === 'moveaway') tt2 = 32000;
+            else if (modeStr === 'hole') tt2 = 1;
+
+            let mpId = genMPId();
+            let mpAutoStart = 'False';
+            let mpLoopStartIndex = '0';
+            let mpFullBlock = 'True';
+            let mpWaypoints = [
+                { pos: mpStartPos, tt: 0, pt: 0 },
+                { pos: mpEndPos, tt: tt2, pt: 0 }
+            ];
+
+            // 用 XML 子 MP 覆盖默认值
+            if (subMPs.length > 0) {
+                const xmlMP = subMPs[0];  // 只看第一个，多余的忽略
+                const xmlId = this.getAttrIgnoreCase(xmlMP, 'ID');
+                if (xmlId) {
+                    mpId = xmlId;
+                    existingMPIds.add(xmlId);
+                }
+                const v = this.getAttrIgnoreCase(xmlMP, 'AutoStart');
+                if (v != null) mpAutoStart = v;
+                const l = this.getAttrIgnoreCase(xmlMP, 'LoopStartIndex');
+                if (l != null) mpLoopStartIndex = l;
+                const f = this.getAttrIgnoreCase(xmlMP, 'FullBlock');
+                if (f != null) mpFullBlock = f;
+                // 如果有子 Waypoint，覆盖整个 waypoint 列表
+                const wps = Array.from(xmlMP.children).filter(c => c.nodeName.toLowerCase() === 'waypoint');
+                if (wps.length > 0) {
+                    mpWaypoints = wps.map(w => {
+                        const p = this.parseVec(this.getAttrIgnoreCase(w, 'Position'));
+                        return {
+                            pos: p || { x: 0, y: 0, z: 0 },
+                            tt: parseInt(this.getAttrIgnoreCase(w, 'TravelTime', '0'), 10),
+                            pt: parseInt(this.getAttrIgnoreCase(w, 'PauseTime', '0'), 10)
+                        };
+                    });
+                }
+            }
+
+            // 创建 MP 元素，追加到 L
+            const mpEl = this.xml.createElement('MovingPlatform');
+            mpEl.setAttribute('ID', mpId);
+            mpEl.setAttribute('AutoStart', mpAutoStart);
+            mpEl.setAttribute('LoopStartIndex', mpLoopStartIndex);
+            mpEl.setAttribute('FullBlock', mpFullBlock);
+            for (const wp of mpWaypoints) {
+                const wpEl = this.xml.createElement('Waypoint');
+                wpEl.setAttribute('Position', `${wp.pos.x},${wp.pos.y},${wp.pos.z}`);
+                wpEl.setAttribute('TravelTime', String(wp.tt));
+                wpEl.setAttribute('PauseTime', String(wp.pt));
+                mpEl.appendChild(wpEl);
+            }
+            L.appendChild(mpEl);
+
+            // ---- 生成默认 Button ----
+            let btnVisible = 'False';
+            let btnMode = 'StayDown';
+            let btnDisableCount = '0';
+            let btnAffectMoving = mpId;   // 默认只指向本 OtherCube 的 MP
+            let btnId = '';
+
+            if (subBtns.length > 0) {
+                const xmlBtn = subBtns[0];   // 只看第一个
+                const xmlBtnId = this.getAttrIgnoreCase(xmlBtn, 'ID');
+                if (xmlBtnId) btnId = xmlBtnId;
+                const v = this.getAttrIgnoreCase(xmlBtn, 'Visible');
+                if (v != null) btnVisible = v;
+                const m = this.getAttrIgnoreCase(xmlBtn, 'Mode');
+                if (m != null) btnMode = m;
+                const dc = this.getAttrIgnoreCase(xmlBtn, 'DisableCount');
+                if (dc != null) btnDisableCount = dc;
+                const amp = this.getAttrIgnoreCase(xmlBtn, 'AffectMovingPlatforms');
+                if (amp) {
+                    // ★ 追加 MP 的 ID
+                    btnAffectMoving = amp + ',' + mpId;
+                }
+            }
+
+            // 创建 Button 元素，追加到 L
+            const btnEl = this.xml.createElement('Button');
+            if (btnId) btnEl.setAttribute('ID', btnId);
+            btnEl.setAttribute('Visible', btnVisible);
+            btnEl.setAttribute('Mode', btnMode);
+            btnEl.setAttribute('DisableCount', btnDisableCount);
+            btnEl.setAttribute('AffectMovingPlatforms', btnAffectMoving);
+            btnEl.setAttribute('Position', `${triggerPos.x},${triggerPos.y},${triggerPos.z}`);
+            L.appendChild(btnEl);
+
+            this.logInfo(`OtherCube[${modeStr}] 展开：MP=${mpId}, Btn=${btnId || '(匿名)'}, 触发点=(${triggerPos.x},${triggerPos.y},${triggerPos.z})`);
+        }
+    }
 
 	// RelatedTo 递归解析（修改版）
 	resolveRelatedTo(mp, mpData, resolving) {
@@ -1506,6 +1822,7 @@ class EdgeCompiler {
 		if (L.nodeName.toLowerCase() !== 'level') throw new Error('根元素必须是 <Level>');
 
 		this.preprocessOtherCubes(L);
+        this.expandOtherCubeChildren(L);
 
 		const levelId = parseInt(this.getAttrIgnoreCase(L, 'ID'), 10);
 		if (isNaN(levelId)) throw new Error('缺少有效 ID');

@@ -1879,6 +1879,24 @@ const compileTheme = document.getElementById('compileTheme');
 // 获取 XML 输入元素
 const compileXmlInput = document.getElementById('compileXmlInput');
 
+// 积雪排除选项联动
+(function initSnowExcludeUI() {
+    const genSnowCb = document.getElementById('compileGenerateSnow');
+    const excludeRow = document.getElementById('snowExcludeRow');
+    const typesRow = document.getElementById('snowTypesRow');
+    const excludeCb = document.getElementById('compileSnowExclude');
+    if (!genSnowCb || !excludeRow || !typesRow || !excludeCb) return;
+
+    const updateVisibility = () => {
+        const gen = genSnowCb.checked;
+        excludeRow.style.display = gen ? 'flex' : 'none';
+        typesRow.style.display = (gen && excludeCb.checked) ? 'flex' : 'none';
+    };
+    genSnowCb.addEventListener('change', updateVisibility);
+    excludeCb.addEventListener('change', updateVisibility);
+    updateVisibility();
+})();
+
 // 抽出主题解析为独立函数，ZIP 分支也能复用
 function parseCompileXmlTheme(file) {
     const reader = new FileReader();
@@ -1946,10 +1964,32 @@ document.getElementById('compileXmlInput').addEventListener('change', async func
             addCompileLog('err', 'JSZip 未加载，无法解析 ZIP');
             return;
         }
+        // 新增
+        if (file.size > 100 * 1024 * 1024) {
+            addCompileLog('err', `ZIP "${file.name}" 超过 100MB，已拒绝`);
+            return;
+        }
         try {
             addCompileLog('info', `正在解压 ${file.name}...`);
             const zip = await JSZip.loadAsync(file);
             const entries = Object.keys(zip.files).filter(name => !zip.files[name].dir);
+            
+            // 新增
+            if (entries.length > 500) {
+                addCompileLog('err', `ZIP 内文件数超过 500，可能是压缩炸弹，已拒绝`);
+                return;
+            }
+            let totalUncompressed = 0;
+            for (const name of entries) {
+                const e = zip.files[name];
+                if (e._data && e._data.uncompressedSize) {
+                    totalUncompressed += e._data.uncompressedSize;
+                    if (totalUncompressed > 500 * 1024 * 1024) {
+                        addCompileLog('err', `ZIP 解压后超过 500MB，可能是压缩炸弹，已拒绝`);
+                        return;
+                    }
+                }
+            }
 
             const xmlEntry = entries.find(n => n.toLowerCase().endsWith('.xml'));
             if (!xmlEntry) {
@@ -2076,8 +2116,33 @@ document.getElementById('compileImportBtn').addEventListener('click', async () =
             const theme = parseInt(compileTheme.value, 10);
             const layeredMode = document.getElementById('compileLayeredTexture')?.checked || false;
             const generateSnow = document.getElementById('compileGenerateSnow')?.checked || false;
+
+            // ★ 积雪排除选项
+            let excludeSnowOpts = null;
+            if (generateSnow && document.getElementById('compileSnowExclude')?.checked) {
+                const types = [];
+                const map = {
+                    snowExcludeMoving: 'moving',
+                    snowExcludeFalling: 'falling',
+                    snowExcludePrism: 'prism',
+                    snowExcludeBumper: 'bumper',
+                    snowExcludeOtherCube: 'othercube',
+                    snowExcludeCamera: 'cameratrigger',
+                    snowExcludeCheckpoint: 'checkpoint',
+                    snowExcludeDarkCube: 'darkcube',
+                    snowExcludeResizer: 'resizer',
+                    snowExcludeVisibleBtn: 'button_visible',
+                    snowExcludeHiddenBtn: 'button_hidden',
+                    snowExcludeExit: 'exit',
+                };
+                for (const [id, key] of Object.entries(map)) {
+                    if (document.getElementById(id)?.checked) types.push(key);
+                }
+                excludeSnowOpts = { types };
+            }
+
             try {
-                esoBuffer = generateESOFromPngs(compiler.xml, compiler.pngs, theme, baseName, layeredMode, generateSnow);
+                esoBuffer = generateESOFromPngs(compiler.xml, compiler.pngs, theme, baseName, layeredMode, generateSnow, excludeSnowOpts);
                 esoName = generateEsoName(baseName);
                 addCompileLog('info', `已生成 ESO${layeredMode ? '（层高渐变）' : ''} (${esoBuffer.byteLength} 字节)`);
             } catch (e) {

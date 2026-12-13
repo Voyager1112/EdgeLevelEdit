@@ -135,6 +135,7 @@ function generateXMLString() {
 
 	// ===== 移动平台 =====
 	state.movingPlatforms.forEach(m => {
+        if (m._parentOtcube) return;
 		let attrs = '';
 		if (m.xmlId) attrs += ` ID="${m.xmlId}"`;
 		if ('autoStart' in m) attrs += ` AutoStart="${m.autoStart}"`;
@@ -256,6 +257,7 @@ function generateXMLString() {
 
 	// ===== 按钮 =====
 	state.buttons.forEach(m => {
+        if (m._parentOtcube) return;
 		let attrs = '';
 		if (m.xmlId) attrs += ` ID="${m.xmlId}"`;
 		if ('visible' in m) {
@@ -313,44 +315,82 @@ function generateXMLString() {
 
 	// ===== OtherCube =====
 	state.otherCubes.forEach(m => {
-		let attrs = ` PositionTrigger="${m.triggerX},${m.triggerY},${m.triggerZ}" PositionCube="${m.cubeX},${m.cubeY},${m.cubeZ}"`;
-		if (m.xmlId) attrs += ` ID="${m.xmlId}"`;
-		const rx = m.radiusX || 0;
-		const ry = m.radiusY || 0;
-		if (rx > 0 || ry > 0) {
-			attrs += ` Radius="${rx},${ry}"`;
-		}
-		if ('mode' in m && m.mode !== 'AutoHide') attrs += ` Mode="${m.mode}"`;
-		if ('moveDirX' in m || 'moveDirY' in m || 'moveDirZ' in m) {
-			const dx = m.moveDirX || 0;
-			const dy = m.moveDirY || -1;
-			const dz = m.moveDirZ || 0;
-			if (dx !== 0 || dy !== -1 || dz !== 0) attrs += ` MoveDirection="${dx},${dy},${dz}"`;
-		}
-		if (m.movingBlockSync) attrs += ` MovingBlockSync="${m.movingBlockSync}"`;
-		xml += `  <OtherCube${attrs}>\n`;
-		if (m.subMovingPlatforms && m.subMovingPlatforms.length) {
-			m.subMovingPlatforms.forEach(sp => {
-				let spAttrs = '';
-				if ('autoStart' in sp) spAttrs += ` AutoStart="${sp.autoStart}"`;
-				if ('loopStartIndex' in sp) spAttrs += ` LoopStartIndex="${sp.loopStartIndex}"`;
-				if ('fullBlock' in sp) spAttrs += ` FullBlock="${sp.fullBlock}"`;
-				xml += `    <MovingPlatform${spAttrs}>\n    </MovingPlatform>\n`;
-			});
-		}
-		if (m.subButtons && m.subButtons.length) {
-			m.subButtons.forEach(sb => {
-				let btnAttrs = '';
-				if ('visible' in sb) btnAttrs += ` Visible="${sb.visible}"`;
-				if ('disableCount' in sb) btnAttrs += ` DisableCount="${sb.disableCount}"`;
-				if ('mode' in sb) btnAttrs += ` Mode="${sb.mode}"`;
-				if (sb.affectMoving) btnAttrs += ` AffectMovingPlatforms="${sb.affectMoving}"`;
-				if (sb.affectBumpers) btnAttrs += ` AffectBumpers="${sb.affectBumpers}"`;
-				if (sb.triggerAchievements) btnAttrs += ` TriggerAchievements="${sb.triggerAchievements}"`;
-				if (sb.affectButtons) btnAttrs += ` AffectButtons="${sb.affectButtons}"`;
-				xml += `    <Button${btnAttrs} />\n`;
-			});
-		}
+	    // ★ Hole 模式：编辑器 triggerX/Y/Z 是实际触发位置，XML PositionTrigger 需要 + moveDir
+	    let ptx = m.triggerX, pty = m.triggerY, ptz = m.triggerZ;
+	    if (m.mode === 'Hole') {
+	        ptx += (m.moveDirX || 0);
+	        pty += (m.moveDirY || 0);
+	        ptz += (m.moveDirZ || 0);
+	    }
+	    let attrs = ` PositionTrigger="${ptx},${pty},${ptz}" PositionCube="${m.cubeX},${m.cubeY},${m.cubeZ}"`;
+	    if (m.xmlId) attrs += ` ID="${m.xmlId}"`;
+	
+	    const rx = m.radiusX || 0;
+	    const ry = m.radiusY || 0;
+	    if (rx > 0 || ry > 0) {
+	        attrs += ` Radius="${rx},${ry}"`;
+	    }
+	
+	    if ('mode' in m && m.mode !== 'AutoHide') attrs += ` Mode="${m.mode}"`;
+	
+	    // ★ MoveDirection 输出：和当前模式的默认值比较，不同才输出
+	    const defMD = m.mode === 'MoveAway' ? { x: 0, y: -1, z: 0 }
+	                : m.mode === 'Hole' ? { x: 0, y: 0, z: 1 }
+	                : { x: 0, y: 0, z: 0 };
+	    const dx = m.moveDirX || 0;
+	    const dy = m.moveDirY ?? defMD.y;
+	    const dz = m.moveDirZ || 0;
+	    if (dx !== defMD.x || dy !== defMD.y || dz !== defMD.z) {
+	        attrs += ` MoveDirection="${dx},${dy},${dz}"`;
+	    }
+	
+	    if (m.movingBlockSync) attrs += ` MovingBlockSync="${m.movingBlockSync}"`;
+	    xml += `  <OtherCube${attrs}>\n`;
+        
+        const subMPs = getSubMPs(m.id);
+        const subBtns = getSubBtns(m.id);
+
+        if (subMPs.length) {
+            subMPs.forEach(sp => {
+                let spAttrs = '';
+                if (sp.xmlId) spAttrs += ` ID="${sp.xmlId}"`;
+                if ('autoStart' in sp) spAttrs += ` AutoStart="${sp.autoStart}"`;
+                if ('loopStartIndex' in sp) spAttrs += ` LoopStartIndex="${sp.loopStartIndex}"`;
+                if ('fullBlock' in sp) spAttrs += ` FullBlock="${sp.fullBlock}"`;
+                if (sp.waypoints && sp.waypoints.length > 0) {
+                    xml += `    <MovingPlatform${spAttrs}>\n`;
+                    sp.waypoints.forEach(wp => {
+                        let wpAttrs = ` Position="${wp.x},${wp.y},${wp.z}"`;
+                        if ('travelTime' in wp) wpAttrs += ` TravelTime="${wp.travelTime}"`;
+                        if ('pauseTime' in wp) wpAttrs += ` PauseTime="${wp.pauseTime}"`;
+                        xml += `      <Waypoint${wpAttrs} />\n`;
+                    });
+                    xml += `    </MovingPlatform>\n`;
+                } else {
+                    xml += `    <MovingPlatform${spAttrs}></MovingPlatform>\n`;
+                }
+            });
+        }
+        if (subBtns.length) {
+            subBtns.forEach(sb => {
+                let btnAttrs = '';
+                if (sb.xmlId) btnAttrs += ` ID="${sb.xmlId}"`;
+                if ('visible' in sb) {
+                    if (sb.visible === null) btnAttrs += ' Visible="null"';
+                    else btnAttrs += ` Visible="${sb.visible}"`;
+                }
+                if ('disableCount' in sb) btnAttrs += ` DisableCount="${sb.disableCount}"`;
+                if ('mode' in sb) btnAttrs += ` Mode="${sb.mode}"`;
+                if (sb.movingPlatformID) btnAttrs += ` MovingPlatformID="${sb.movingPlatformID}"`;
+                else btnAttrs += ` Position="${sb.x ?? 0},${sb.y ?? 0},${sb.z ?? 0}"`;
+                if (sb.affectMoving) btnAttrs += ` AffectMovingPlatforms="${sb.affectMoving}"`;
+                if (sb.affectBumpers) btnAttrs += ` AffectBumpers="${sb.affectBumpers}"`;
+                if (sb.triggerAchievements) btnAttrs += ` TriggerAchievements="${sb.triggerAchievements}"`;
+                if (sb.affectButtons) btnAttrs += ` AffectButtons="${sb.affectButtons}"`;
+                xml += `    <Button${btnAttrs} />\n`;
+            });
+        }
+        
 		if (m.keyEvents && m.keyEvents.length) {
 			m.keyEvents.forEach(ke => {
 				let keAttrs = '';
@@ -938,49 +978,68 @@ async function loadXMLAndPNG(files) {
 						state.buttonSequences.push(seq);
 					}
 					else if (tag === 'othercube') {
-						const triggerStr = getAttrCaseInsensitive(child, 'PositionTrigger');
-						const cubeStr = getAttrCaseInsensitive(child, 'PositionCube');
-						if (triggerStr && cubeStr) {
-							const trigger = parseCoord(triggerStr);
-							const cube = parseCoord(cubeStr);
-							if (trigger && cube) {
-								const m = {
-									id: generateInternalId('OC'),
-									triggerX: trigger.x, triggerY: trigger.y, triggerZ: trigger.z,
-									cubeX: cube.x, cubeY: cube.y, cubeZ: cube.z,
-									subMovingPlatforms: [],
-									subButtons: [],
-									keyEvents: []
-								};
-								const idVal = getAttrCaseInsensitive(child, 'ID');
-								if (idVal !== null) m.xmlId = idVal;
-								const radiusVal = getAttrCaseInsensitive(child, 'Radius');
-								if (radiusVal !== null) {
-									const parts = radiusVal.split(',').map(s => parseInt(s.trim()));
-									if (parts.length >= 2) {
-										if (!isNaN(parts[0])) m.radiusX = parts[0];
-										if (!isNaN(parts[1])) m.radiusY = parts[1];
-									}
-								}
-								const modeVal = getAttrCaseInsensitive(child, 'Mode');
-								if (modeVal !== null) {
-									const modeLower = modeVal.toLowerCase();
-									if (modeLower === 'autohide') m.mode = 'AutoHide';
-									else if (modeLower === 'moveaway') m.mode = 'MoveAway';
-									else if (modeLower === 'hole') m.mode = 'Hole';
-									else m.mode = 'AutoHide';   // 默认
-								}
-								const moveVal = getAttrCaseInsensitive(child, 'MoveDirection');
-								if (moveVal !== null) {
-									const parts = moveVal.split(',').map(s => parseInt(s.trim()));
-									if (parts.length >= 3) {
-										if (!isNaN(parts[0])) m.moveDirX = parts[0];
-										if (!isNaN(parts[1])) m.moveDirY = parts[1];
-										if (!isNaN(parts[2])) m.moveDirZ = parts[2];
-									}
-								}
-								const syncVal = getAttrCaseInsensitive(child, 'MovingBlockSync');
-								if (syncVal !== null) m.movingBlockSync = syncVal;
+					    const triggerStr = getAttrCaseInsensitive(child, 'PositionTrigger');
+					    const cubeStr = getAttrCaseInsensitive(child, 'PositionCube');
+					    if (triggerStr && cubeStr) {
+					        const trigger = parseCoord(triggerStr);
+					        const cube = parseCoord(cubeStr);
+					        if (trigger && cube) {
+					            // ★ 1. 先读 Mode
+					            const modeVal = getAttrCaseInsensitive(child, 'Mode');
+					            let mode = 'AutoHide';
+					            if (modeVal !== null) {
+					                const modeLower = modeVal.toLowerCase();
+					                if (modeLower === 'autohide') mode = 'AutoHide';
+					                else if (modeLower === 'moveaway') mode = 'MoveAway';
+					                else if (modeLower === 'hole') mode = 'Hole';
+					            }
+					
+					            // ★ 2. 读 MoveDirection（缺省按模式默认）
+					            const moveVal = getAttrCaseInsensitive(child, 'MoveDirection');
+					            let mdX = 0, mdY = 0, mdZ = 0;
+					            if (moveVal !== null) {
+					                const parts = moveVal.split(',').map(s => parseInt(s.trim()));
+					                if (parts.length >= 3) {
+					                    if (!isNaN(parts[0])) mdX = parts[0];
+					                    if (!isNaN(parts[1])) mdY = parts[1];
+					                    if (!isNaN(parts[2])) mdZ = parts[2];
+					                }
+					            } else {
+					                if (mode === 'MoveAway') { mdX = 0; mdY = -1; mdZ = 0; }
+					                else if (mode === 'Hole') { mdX = 0; mdY = 0; mdZ = 1; }
+					            }
+					
+					            // ★ 3. Hole 模式：编辑器 triggerX/Y/Z = XML PositionTrigger - moveDir
+					            let tx = trigger.x, ty = trigger.y, tz = trigger.z;
+					            if (mode === 'Hole') {
+					                tx -= mdX; ty -= mdY; tz -= mdZ;
+					            }
+					
+					            const m = {
+					                id: generateInternalId('OC'),
+					                triggerX: tx, triggerY: ty, triggerZ: tz,
+					                cubeX: cube.x, cubeY: cube.y, cubeZ: cube.z,
+					                mode,
+					                moveDirX: mdX, moveDirY: mdY, moveDirZ: mdZ,
+					                subMovingPlatforms: [],
+					                subButtons: [],
+					                keyEvents: []
+					            };
+					
+					            const idVal = getAttrCaseInsensitive(child, 'ID');
+					            if (idVal !== null) m.xmlId = idVal;
+					            const radiusVal = getAttrCaseInsensitive(child, 'Radius');
+					            if (radiusVal !== null) {
+					                const parts = radiusVal.split(',').map(s => parseInt(s.trim()));
+					                if (parts.length >= 2) {
+					                    if (!isNaN(parts[0])) m.radiusX = parts[0];
+					                    if (!isNaN(parts[1])) m.radiusY = parts[1];
+					                }
+					            }
+					            const syncVal = getAttrCaseInsensitive(child, 'MovingBlockSync');
+					            if (syncVal !== null) m.movingBlockSync = syncVal;
+					
+					            // ... 后面 subMovingPlatforms / subButtons / keyEvents 全部保持原样 ...
 
 								// 子 MovingPlatform
 								const subMPNodes = getChildrenByTagNameIgnoreCase(child, 'MovingPlatform');
@@ -1326,9 +1385,33 @@ async function loadFromZip(zipFile) {
         showToast('JSZip 未加载，无法解析 ZIP');
         return;
     }
+    
+    // 新增：文件本身大小限制
+    if (zipFile.size > 100 * 1024 * 1024) {
+        showToast(`ZIP 超过 100MB，已拒绝`);
+        return;
+    }
+    
     try {
         const zip = await JSZip.loadAsync(zipFile);
         const entries = Object.keys(zip.files).filter(name => !zip.files[name].dir);
+
+        // 新增：条目数和解压总大小限制
+        if (entries.length > 500) {
+            showToast(`ZIP 内文件数 ${entries.length} 超过 500，可能是压缩炸弹，已拒绝`);
+            return;
+        }
+        let totalUncompressed = 0;
+        for (const name of entries) {
+            const entry = zip.files[name];
+            if (entry._data && entry._data.uncompressedSize) {
+                totalUncompressed += entry._data.uncompressedSize;
+                if (totalUncompressed > 500 * 1024 * 1024) {
+                    showToast(`ZIP 解压后超过 500MB，可能是压缩炸弹，已拒绝`);
+                    return;
+                }
+            }
+        }
 
         // 找 XML
         const xmlEntry = entries.find(n => n.toLowerCase().endsWith('.xml'));

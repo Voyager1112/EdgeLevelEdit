@@ -46,6 +46,9 @@ function doRealSaveCache() {
     if (dirty.has('meta')) {
       const meta = {
         _v: 3,
+        currentPid: (window.PM && typeof window.PM.getCurrentProjectId === 'function')
+            ? window.PM.getCurrentProjectId()
+            : null,   // 新增
         level: state.level, currentLayer: state.currentLayer,
         settings: state.settings, visibility: state.visibility,
         drawMode: state.drawMode, staticColor: state.staticColor,
@@ -291,6 +294,31 @@ function _finishLoadCache() {
         }
     });
 
+    // OtherCube 子元素合并到主数组
+    if (state.otherCubes) {
+        for (const oc of state.otherCubes) {
+            for (const sub of (oc.subMovingPlatforms || [])) {
+                if (!sub.id) sub.id = generateInternalId('OCM');
+                sub._parentOtcube = oc.id;
+                state.movingPlatforms.push(sub);
+            }
+            for (const sub of (oc.subButtons || [])) {
+                if (!sub.id) sub.id = generateInternalId('OCB');
+                sub._parentOtcube = oc.id;
+                // 子 Button 的 position 统一成 x/y/z（普通按钮用 x/y/z）
+                if (sub.position) {
+                    if (sub.x === undefined) sub.x = sub.position.x;
+                    if (sub.y === undefined) sub.y = sub.position.y;
+                    if (sub.z === undefined) sub.z = sub.position.z;
+                    delete sub.position;
+                }
+                state.buttons.push(sub);
+            }
+            oc.subMovingPlatforms = [];
+            oc.subButtons = [];
+        }
+    }
+
     // ---- 重建空间索引（同时填充 _spatialEntries） ----
     rebuildSpatialIndex();
     _recalcStaticCounts();
@@ -329,6 +357,12 @@ function loadCache() {
             try { meta = JSON.parse(metaRaw); } catch (e) { meta = null; }
             if (meta && meta._v === 3) {
                 // ---- meta ----
+                if (meta.currentPid !== undefined) {
+                    if (window.PM && typeof window.PM.setCurrentProjectId === 'function') {
+                        window.PM.setCurrentProjectId(meta.currentPid);   // ★ 覆盖旧版留下的 B
+                    }
+                }
+                
                 if (meta.level) state.level = meta.level;
                 state.currentLayer = (meta.currentLayer !== undefined) ? meta.currentLayer : 0;
                 if (meta.settings) state.settings = meta.settings;
@@ -498,14 +532,14 @@ function _cleanupLocalStorageGarbage() {
                 continue;
             }*/
             // 更保守
-            if (k === 'edge_xml_editor' && isMigrated) {
+            /*if (k === 'edge_xml_editor' && isMigrated) {
                 // 只在 v3 layer 数据确实存在时才删（防止迁移半途失败）
                 const hasV3Layer = Array.from({ length: localStorage.length }).some((_, i) => {
                     const kk = localStorage.key(i);
                     return kk && kk.startsWith('edge_xml_editor_v3_layer_');
                 });
                 if (hasV3Layer) keysToRemove.push(k);
-            }
+            }*/
 
             // --- 规则 B：超高层 ---
             // 已移除，尊重用户修改尺寸的容错性

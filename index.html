@@ -1626,6 +1626,27 @@ html.dark .panel .waypoint-item .wp-label{ color: #e0b050; }
                 <label class="chk"><input type="checkbox" id="compileGenerateSnow"> 生成积雪模型</label>
                 <label class="chk"><input type="checkbox" id="compileSkipEso"> 不生成 ESO 模型</label>
             </div>
+            
+            <div class="field-row" id="snowExcludeRow" style="margin-left:20px; display:none;">
+                <label class="chk"><input type="checkbox" id="compileSnowExclude"> 排除上方有元素的雪格子</label>
+            </div>
+            <div id="snowTypesRow" style="margin-left:40px; display:none; padding:6px 0;">
+                <div style="font-size:11px; color:var(--text-dim); margin-bottom:4px;">排除类型（勾选=不生成雪）：</div>
+                <div style="display:flex; flex-wrap:wrap; gap:6px 14px;">
+                    <label class="chk"><input type="checkbox" id="snowExcludeMoving" checked> 移动平台</label>
+                    <label class="chk"><input type="checkbox" id="snowExcludeFalling" checked> 掉落平台</label>
+                    <label class="chk"><input type="checkbox" id="snowExcludePrism" checked> 棱柱</label>
+                    <label class="chk"><input type="checkbox" id="snowExcludeBumper" checked> 撞击器</label>
+                    <label class="chk"><input type="checkbox" id="snowExcludeOtherCube" checked> 提示触发</label>
+                    <label class="chk"><input type="checkbox" id="snowExcludeCamera"> 相机触发</label>
+                    <label class="chk"><input type="checkbox" id="snowExcludeCheckpoint"> 存档点</label>
+                    <label class="chk"><input type="checkbox" id="snowExcludeDarkCube"> 黑暗触发</label>
+                    <label class="chk"><input type="checkbox" id="snowExcludeResizer"> 尺寸调整器</label>
+                    <label class="chk"><input type="checkbox" id="snowExcludeVisibleBtn" checked> 可见按钮</label>
+                    <label class="chk"><input type="checkbox" id="snowExcludeHiddenBtn" checked> 隐藏按钮</label>
+                    <label class="chk"><input type="checkbox" id="snowExcludeExit" checked> 终点</label>
+                </div>
+            </div>
 
             <div class="field-block">
                 <div class="field-head">

@@ -22,6 +22,21 @@ if (!fs.existsSync(portableUserDataPath)) {
 // 覆盖 Electron 的默认数据路径（必须在 app.whenReady() 之前调用）
 app.setPath('userData', portableDataPath);
 
+// ============ 管理器配置路径（独立文件，不与主编辑器 WAL 混用） ============
+const MANAGER_DATA_PATH = path.join(portableUserDataPath, 'manager_data.json');
+
+// 首次继承主编辑器的夜间模式（只读快照，不碰 WAL 写入流程）
+function _readMainEditorDarkMode() {
+    try {
+        const mainSnap = path.join(portableUserDataPath, 'localStorage.json');
+        if (fs.existsSync(mainSnap)) {
+            const snap = JSON.parse(fs.readFileSync(mainSnap, 'utf-8'));
+            return snap['edgeEditorDarkMode'] === '1';
+        }
+    } catch (_) {}
+    return false;
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1400,
@@ -197,16 +212,21 @@ ipcMain.handle('delete-level-files', async (e, gameDir, filename) => {
     } catch (err) { return { success: false, msg: err.message }; }
 });
 
-// ★ 从编辑器/管理器接收编译好的文件并保存到游戏目录
+// 从编辑器/管理器接收编译好的文件并保存到游戏目录
 ipcMain.handle('install-level-to-game', async (e, gameDir, filename, binData, esoData) => {
     try {
+        // 新增：拒绝路径穿越
+        if (filename.includes('/') || filename.includes('\\') || filename.includes('..')) {
+            return { success: false, msg: '非法文件名' };
+        }
+        
         const binPath = path.join(gameDir, 'levels', filename + '.bin');
         const binDir = path.dirname(binPath);
         if (!fs.existsSync(binDir)) fs.mkdirSync(binDir, { recursive: true });
         fs.writeFileSync(binPath, Buffer.from(binData));
         
         if (esoData && esoData.length > 0) {
-            // ★ 使用计算出的正确 CRC 文件名
+            // 使用计算出的正确 CRC 文件名
             const esoName = generateEsoName(filename);
             const esoPath = path.join(gameDir, 'models', esoName);
             const esoDir = path.dirname(esoPath);
@@ -225,6 +245,51 @@ ipcMain.handle('read-bin-file', async (e, gameDir, filename) => {
     } catch (err) { return { success: false, msg: err.message }; }
 });
 
+// ============ 管理器配置读写（独立文件 manager_data.json） ============
+ipcMain.handle('read-manager-data', async () => {
+    try {
+        if (fs.existsSync(MANAGER_DATA_PATH)) {
+            const raw = fs.readFileSync(MANAGER_DATA_PATH, 'utf-8');
+            const data = JSON.parse(raw);
+            // 如果没设过夜间模式，从主编辑器快照继承
+            if (data.darkMode === undefined) {
+                data.darkMode = _readMainEditorDarkMode();
+            }
+            return data;
+        }
+        // 首次没有配置文件时，继承主编辑器的夜间模式
+        return { darkMode: _readMainEditorDarkMode() };
+    } catch (err) {
+        console.error('[manager-data] 读取失败', err);
+        return null;
+    }
+});
+
+ipcMain.handle('write-manager-data', async (e, content) => {
+    try {
+        const dir = path.dirname(MANAGER_DATA_PATH);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(MANAGER_DATA_PATH, content, 'utf-8');
+        return { success: true };
+    } catch (err) {
+        console.error('[manager-data] 写入失败', err);
+        return { success: false, msg: err.message };
+    }
+});
+
+// ============ 列出 levels 目录下所有 .bin 文件（用于"未列出"分组） ============
+ipcMain.handle('list-level-files', async (e, gameDir) => {
+    try {
+        const levelsDir = path.join(gameDir, 'levels');
+        if (!fs.existsSync(levelsDir)) return [];
+        return fs.readdirSync(levelsDir)
+            .filter(f => f.toLowerCase().endsWith('.bin'))
+            .map(f => f.replace(/\.bin$/i, ''));
+    } catch (err) {
+        console.error('[list-level-files] 失败', err);
+        return [];
+    }
+});
 
 app.whenReady().then(() => {
   createWindow();

@@ -153,7 +153,11 @@
                 }
             })();
         }
-
+        function escapeHTML(str) {
+            return String(str).replace(/[&<>"']/g, s => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[s]));
+        }
         // ================= ESO 解析器 =================
         function parseESO(buffer) {
             const view = new DataView(buffer);
@@ -189,7 +193,8 @@
 
             const models = [];
             for (let m = 0; m < modelCount; m++) {
-                const matHash = view.getBigUint64(pos, true).toString(16).toUpperCase().padStart(16, '0'); pos += 8;
+                //const matHash = view.getBigUint64(pos, true).toString(16).toUpperCase().padStart(16, '0'); pos += 8;
+                const matHash1 = view.getUint32(pos, true).toString(16).toUpperCase().padStart(8, '0'); pos +=4; const matHash2 = view.getUint32(pos, true).toString(16).toUpperCase().padStart(8, '0'); const matHash = matHash1 + matHash2; pos += 4;
                 const flags = view.getUint32(pos, true); pos += 4;
                 const numVerts = view.getInt32(pos, true); pos += 4;
                 pos += 4; // numPolys
@@ -344,7 +349,7 @@
             container.innerHTML = '';
             materialNodes.clear();
 
-            const esoNode = createTreeNode(`📦 ${esoData.filename || 'model'}.eso`, true);
+            const esoNode = createTreeNode(`📦 ${escapeHTML(esoData.filename || 'model')}.eso`, true);
             container.appendChild(esoNode.element);
 
             const modelsGroup = new Map();
@@ -1118,6 +1123,63 @@
             if (btnExport)  btnExport.disabled  = (selCount === 0);
         }
         
+        async function triggerDownload(blob, filename) {
+            // ★ 双重保险：检查是否有主界面的 localStorage 标记，或者 require 是否存在
+            const isElec = (typeof require !== 'undefined') || (localStorage.getItem('edge_xml_editor') !== null);
+
+            console.log("▶ [调试] 开始下载:", filename, "| isElec:", isElec, "| require:", typeof require);
+
+            if (isElec) {
+                try {
+                    // 如果 require 存在，直接调 IPC
+                    if (typeof require !== 'undefined') {
+                        const { ipcRenderer } = require('electron');
+                        let customDir = '';
+                        try {
+                            const raw = localStorage.getItem('edge_xml_editor');
+                            if (raw) {
+                                const data = JSON.parse(raw);
+                                if (data.settings && data.settings.useCustomExportDir && data.settings.customExportPath) {
+                                    customDir = data.settings.customExportPath;
+                                }
+                            }
+                        } catch (e) {}
+
+                        const arrayBuffer = await blob.arrayBuffer();
+                        const buffer = Array.from(new Uint8Array(arrayBuffer));
+
+                        console.log("▶ [调试] 正在发送 IPC...");
+                        const result = await ipcRenderer.invoke('save-file', {
+                            defaultName: filename,
+                            customDir: customDir,
+                            buffer: buffer
+                        });
+
+                        if (result.success) {
+                            console.log('✅ 文件已保存至:', result.path);
+                            alert('✅ 保存成功！\n路径: ' + result.path);
+                        } else if (result.error !== 'canceled') {
+                            alert('保存失败: ' + result.error);
+                        }
+                        return; // 成功调用IPC后直接返回，不再走后面的浏览器下载
+                    }
+                } catch(e) {
+                    console.error('❌ IPC 保存失败:', e);
+                }
+            }
+
+            // 如果上面都不行，只能用浏览器原生下载
+            console.log("▶ [调试] 降级为原生下载");
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 3000);
+        }
+
         // ================= 导出选中三角形 XML =================
         function exportSelectedXML() {
             if (!currentESOData || selectedTris.size === 0) {
@@ -1185,11 +1247,7 @@
             xml += `</Models>`;
         
             const blob = new Blob([xml], { type: 'text/xml' });
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.download = (d.filename || 'model') + '_selected.xml';
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            triggerDownload(blob, (d.filename || 'model') + '_selected.xml');
         }
         
         // ================= 拾取事件（依赖 renderer.domElement，需在 initThree 之后调用）=================
@@ -1243,12 +1301,29 @@
             document.getElementById('modal').style.display = 'flex';
         });
 
+        document.getElementById('btn-compile-eso').addEventListener('click', async () => {
+            if(!currentESOData){
+                alert("请先加载模型（eso或者xml）");
+                return;
+            }
+            try{
+                // 1.把当前内存eso对象转回xml字符串
+                const xmlText = generateXMLString(currentESOData);
+                // 2.用xml生成eso二进制buffer
+                const binBuffer = generateESO(xmlText, currentESOData.filename || "model");
+                // 3.包装blob下载
+                const blob = new Blob([binBuffer], {type:"application/octet‑stream"});
+                await triggerDownload(blob, (currentESOData.filename || "model")+".eso");
+            }catch(err){
+                console.error("编译ESO失败",err);
+                alert("编译ESO失败："+err.message);
+            }
+        });
+
+
         window.downloadXml = function () {
             const blob = new Blob([document.getElementById('xml-output').value], { type: 'text/xml' });
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.download = (currentESOData.filename || 'model') + '.xml';
-            a.click();
+            triggerDownload(blob, (currentESOData.filename || 'model') + '.xml');
         };
 
         // 视角

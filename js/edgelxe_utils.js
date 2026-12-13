@@ -229,7 +229,7 @@ function _renderButtonSequenceBlock(item, seq, movingPosMap) {
             const subActive = (state.selectedElement &&
                                state.selectedElement.type === 'seqbutton' &&
                                state.selectedElement.id === btn.id) ? 'active' : '';
-            const dispId = btn.xmlId ? `${btn.id}(${btn.xmlId})` : btn.id;
+            const dispId = btn.xmlId ? `${btn.id}(${escapeHtml(btn.xmlId)})` : btn.id;
             let subMpStr = btn.movingPlatformID ? `[${btn.movingPlatformID}]` : '';
             let subCoordStr = '';
             if (btn.movingPlatformID) {
@@ -283,20 +283,20 @@ function updateElemList() {
     });
     state.movingPlatforms.forEach(m => {
         const pos = getMovingPos(m);
-        const displayId = m.xmlId ? `${m.id}(${m.xmlId})` : m.id;
+        const displayId = m.xmlId ? `${m.id}(${escapeHtml(m.xmlId)})` : m.id;
         all.push({ type: 'moving', id: m.id, desc: `移动 ${displayId} (${pos.x},${pos.y},${pos.z})` });
     });
     state.fallingPlatforms.forEach(m => all.push({ type: 'falling', id: m.id, desc: `掉落 #${m.id} (${m.x},${m.y},${m.z})` }));
     state.prisms.forEach(m => all.push({ type: 'prism', id: m.id, desc: `棱柱 #${m.id} (${m.x},${m.y},${m.z})` }));
     state.resizers.forEach(m => all.push({ type: 'resizer', id: m.id, desc: `调整 #${m.id} (${m.x},${m.y},${m.z})` }));
     state.bumpers.forEach(m => {
-        const displayId = m.xmlId ? `${m.id}(${m.xmlId})` : m.id;
+        const displayId = m.xmlId ? `${m.id}(${escapeHtml(m.xmlId)})` : m.id;
         all.push({ type: 'bumper', id: m.id, desc: `撞击 ${displayId} (${m.x},${m.y},${m.z})` });
     });
     state.checkpoints.forEach(m => all.push({ type: 'checkpoint', id: m.id, desc: `存档 #${m.id} (${m.x},${m.y},${m.z})` }));
     state.cameraTriggers.forEach(m => all.push({ type: 'cameratrigger', id: m.id, desc: `相机 #${m.id} (${m.x},${m.y},${m.z})` }));
     state.buttons.forEach(m => {
-        const displayId = m.xmlId ? `${m.id}(${m.xmlId})` : m.id;
+        const displayId = m.xmlId ? `${m.id}(${escapeHtml(m.xmlId)})` : m.id;
         let coordStr = '';
         if (m.movingPlatformID) {
             const pos = movingPosMap[m.movingPlatformID];

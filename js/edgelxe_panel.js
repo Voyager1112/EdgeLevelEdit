@@ -213,84 +213,91 @@ function updatePanel() {
 		let html = `
 			<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
 				<span class="color-dot" style="background:${dotColor};"></span>
-				<strong>${typeName} #${elem.id} ID:${elem.xmlId || '-'}</strong>
+				<strong>${typeName} #${elem.id} ID:${escapeHtml(elem.xmlId || '-')}</strong>
 				<span style="color:var(--text-dim);font-size:12px;">${elem.movingPlatformID!=='' && elem.movingPlatformID!==undefined?'所属移动平台：'+elem.movingPlatformID:''}</span>
                 <span style="color:var(--text-dim);font-size:12px;">(${movingPosMap[elem.movingPlatformID]!==undefined?movingPosMap[elem.movingPlatformID].x+','+movingPosMap[elem.movingPlatformID].y+','+movingPosMap[elem.movingPlatformID].z:elem.triggerX!==undefined?elem.triggerX+','+elem.triggerY+','+elem.triggerZ:elem.x!==undefined?elem.x+','+elem.y+','+elem.z:getMovingPos(elem).x+','+getMovingPos(elem).y+','+getMovingPos(elem).z})</span>
 				<button class="remove-btn" onclick="deleteElement('${sel.type}', '${elem.id}')">✕</button>
 			</div>
-			<div class="prop-row"><label>编号</label><input type="text" value="${elem.id}" onchange="updateElementId('${realType}','${elem.id}',this.value)" style="flex:0 1 80px;"></div>
+			<div class="prop-row"><label>编号</label><input type="text" value="${escapeHtml(elem.id)}" onchange="updateElementId('${realType}','${elem.id}',this.value)" style="flex:0 1 80px;"></div>
 		`;
 
 		// 根据类型生成属性
 		switch (realType) {
 			case 'moving':
-			const pos = getMovingPos(elem);
-			html += `
-				<div class="prop-row"><label>ID</label><input type="text" value="${elem.xmlId||''}" onchange="updateXmlId('${elem.id}','moving',this.value)" style="flex:0 1 80px;" placeholder="留空则不输出"></div>
-				<div class="prop-row"><button class="btn-sm" onclick="syncXmlId('${elem.id}','${realType}')">同步编号到ID</button></div>
-				<div class="prop-row"><label>位置 (X,Y,Z)</label>
-					<input type="number" value="${pos.x}" onchange="updateMovingPos('${elem.id}','x',parseInt(this.value))" style="width:50px;">
-					<input type="number" value="${pos.y}" onchange="updateMovingPos('${elem.id}','y',parseInt(this.value))" style="width:50px;">
-					<input type="number" value="${pos.z}" onchange="updateMovingPos('${elem.id}','z',parseInt(this.value))" style="width:50px;">
-				</div>
-				<div class="prop-row"><label>自动启动</label>
-					<select onchange="updateMovingProp('${elem.id}','autoStart',this.value==='true')">
-						<option value="true" ${elem.autoStart?'selected':''}>是</option>
-						<option value="false" ${!elem.autoStart?'selected':''}>否</option>
-					</select>
-				</div>
-				<div class="prop-row"><label>循环索引</label>
-					<input type="number" value="${elem.loopStartIndex}" min="0" onchange="updateMovingProp('${elem.id}','loopStartIndex',parseInt(this.value))" max="${elem.waypoints ? elem.waypoints.length : 0}">
-				</div>
-				<div class="prop-row"><label>完整方块</label>
-					<select onchange="updateMovingProp('${elem.id}','fullBlock',this.value==='true')">
-						<option value="true" ${elem.fullBlock?'selected':''}>是</option>
-						<option value="false" ${!elem.fullBlock?'selected':''}>否</option>
-					</select>
-				</div>
-                <div class="prop-row"><label>Trace</label>
-                    <input type="checkbox" ${elem.trace ? 'checked' : ''}
-                        onchange="updateMovingProp('${elem.id}','trace',this.checked)">
-                    <span class="field-hint">启用尾迹方块生成（编译时）</span>
-                </div>
-                <div class="prop-row" style="${elem.trace ? '' : 'display:none;'}">
-                    <label>TraceMode</label>
-                    <select onchange="updateMovingProp('${elem.id}','traceMode',this.value)">
-                        <option value="" ${!elem.traceMode ? 'selected' : ''}>自动</option>
-                        <option value="cycle" ${elem.traceMode==='cycle'?'selected':''}>cycle</option>
-                        <option value="extend" ${elem.traceMode==='extend'?'selected':''}>extend</option>
-                    </select>
-                </div>
-                <div class="prop-row" style="${elem.trace ? '' : 'display:none;'}">
-                    <label>TraceLength</label>
-                    <input type="number" min="0"
-                        value="${elem.traceLength ?? ''}"
-                        placeholder="留空=整段"
-                        onchange="updateMovingProp('${elem.id}','traceLength', this.value==='' ? undefined : parseInt(this.value))">
-                </div>
-				<div class="prop-row"><label>RelatedTo</label>
-					<select onchange="updateMovingProp('${elem.id}','relatedTo',this.value)" style="flex:2;">
-						<option value="">无</option>
-						${state.movingPlatforms.filter(m=>m.id!==elem.id && m.xmlId).map(m=>`<option value="${m.xmlId}" ${elem.relatedTo===m.xmlId?'selected':''}>${m.xmlId}</option>`).join('')}
-					</select>
-					<div class="prop-row" style="margin-top:4px;">
-						<label>隐藏路点</label>
-						<input type="checkbox" ${elem.hideWaypoints ? 'checked' : ''} 
-							   onchange="updateMovingProp('${elem.id}','hideWaypoints',this.checked)">
-					</div>
-				</div>
-				<div class="prop-row" style="${elem.relatedTo?'display:flex':'display:none;'}">
-					<label>Offset (X,Y,Z)</label>
-					<input type="text" value="${elem.offset || ''}" placeholder="0,0,0" onchange="updateMovingProp('${elem.id}','offset',this.value)" placeholder="0,0,0" style="flex:2;">
-				</div>
-				<div class="sub-elem-section">
-					<div class="sub-title">路点</div>
-					<div class="waypoint-list" id="wpList"></div>
-					<button class="add-btn" onclick="addWaypoint('${elem.id}')">+ 添加路点</button>
-				</div>
-			`;
-			if (_setPanelHtml(html)) renderWaypoints(elem);    // 调用 + 用返回值，一步 + 只有真变了才渲染路点
-			break;
+            
+                const isSub = !!elem._parentOtcube;
+                const subBadge = isSub
+                    ? `<span style="color:var(--accent);font-size:11px;padding:1px 6px;border:1px solid var(--accent);margin-left:4px;">来自提示方块 #${elem._parentOtcube}</span>`
+                    : '';
+                html = html.replace(`<strong>${typeName} #${elem.id}`, `<strong>${typeName} #${elem.id}${subBadge}`);
+            
+                const pos = getMovingPos(elem);
+                html += `
+                    <div class="prop-row"><label>ID</label><input type="text" value="${escapeHtml(elem.xmlId||'')}" onchange="updateXmlId('${elem.id}','moving',this.value)" style="flex:0 1 80px;" placeholder="留空则不输出"></div>
+                    <div class="prop-row"><button class="btn-sm" onclick="syncXmlId('${elem.id}','${realType}')">同步编号到ID</button></div>
+                    <div class="prop-row"><label>位置 (X,Y,Z)</label>
+                        <input type="number" value="${pos.x}" onchange="updateMovingPos('${elem.id}','x',parseInt(this.value))" style="width:50px;">
+                        <input type="number" value="${pos.y}" onchange="updateMovingPos('${elem.id}','y',parseInt(this.value))" style="width:50px;">
+                        <input type="number" value="${pos.z}" onchange="updateMovingPos('${elem.id}','z',parseInt(this.value))" style="width:50px;">
+                    </div>
+                    <div class="prop-row"><label>自动启动</label>
+                        <select onchange="updateMovingProp('${elem.id}','autoStart',this.value==='true')">
+                            <option value="true" ${elem.autoStart?'selected':''}>是</option>
+                            <option value="false" ${!elem.autoStart?'selected':''}>否</option>
+                        </select>
+                    </div>
+                    <div class="prop-row"><label>循环索引</label>
+                        <input type="number" value="${elem.loopStartIndex}" min="0" onchange="updateMovingProp('${elem.id}','loopStartIndex',parseInt(this.value))" max="${elem.waypoints ? elem.waypoints.length : 0}">
+                    </div>
+                    <div class="prop-row"><label>完整方块</label>
+                        <select onchange="updateMovingProp('${elem.id}','fullBlock',this.value==='true')">
+                            <option value="true" ${elem.fullBlock?'selected':''}>是</option>
+                            <option value="false" ${!elem.fullBlock?'selected':''}>否</option>
+                        </select>
+                    </div>
+                    <div class="prop-row"><label>Trace</label>
+                        <input type="checkbox" ${elem.trace ? 'checked' : ''}
+                            onchange="updateMovingProp('${elem.id}','trace',this.checked)">
+                        <span class="field-hint">启用尾迹方块生成（编译时）</span>
+                    </div>
+                    <div class="prop-row" style="${elem.trace ? '' : 'display:none;'}">
+                        <label>TraceMode</label>
+                        <select onchange="updateMovingProp('${elem.id}','traceMode',this.value)">
+                            <option value="" ${!elem.traceMode ? 'selected' : ''}>自动</option>
+                            <option value="cycle" ${elem.traceMode==='cycle'?'selected':''}>cycle</option>
+                            <option value="extend" ${elem.traceMode==='extend'?'selected':''}>extend</option>
+                        </select>
+                    </div>
+                    <div class="prop-row" style="${elem.trace ? '' : 'display:none;'}">
+                        <label>TraceLength</label>
+                        <input type="number" min="0"
+                            value="${elem.traceLength ?? ''}"
+                            placeholder="留空=整段"
+                            onchange="updateMovingProp('${elem.id}','traceLength', this.value==='' ? undefined : parseInt(this.value))">
+                    </div>
+                    <div class="prop-row"><label>RelatedTo</label>
+                        <select onchange="updateMovingProp('${elem.id}','relatedTo',this.value)" style="flex:2;">
+                            <option value="">无</option>
+                            ${state.movingPlatforms.filter(m=>m.id!==elem.id && m.xmlId).map(m=>`<option value="${m.xmlId}" ${elem.relatedTo===m.xmlId?'selected':''}>${m.xmlId}</option>`).join('')}
+                        </select>
+                        <div class="prop-row" style="margin-top:4px;">
+                            <label>隐藏路点</label>
+                            <input type="checkbox" ${elem.hideWaypoints ? 'checked' : ''} 
+                                   onchange="updateMovingProp('${elem.id}','hideWaypoints',this.checked)">
+                        </div>
+                    </div>
+                    <div class="prop-row" style="${elem.relatedTo?'display:flex':'display:none;'}">
+                        <label>Offset (X,Y,Z)</label>
+                        <input type="text" value="${elem.offset || ''}" placeholder="0,0,0" onchange="updateMovingProp('${elem.id}','offset',this.value)" placeholder="0,0,0" style="flex:2;">
+                    </div>
+                    <div class="sub-elem-section">
+                        <div class="sub-title">路点</div>
+                        <div class="waypoint-list" id="wpList"></div>
+                        <button class="add-btn" onclick="addWaypoint('${elem.id}')">+ 添加路点</button>
+                    </div>
+                `;
+                if (_setPanelHtml(html)) renderWaypoints(elem);    // 调用 + 用返回值，一步 + 只有真变了才渲染路点
+                break;
 
 			case 'falling':
 				html += `
@@ -343,7 +350,7 @@ function updatePanel() {
 
 			case 'bumper':
 				html += `
-					<div class="prop-row"><label>ID</label><input type="text" value="${elem.xmlId||''}" onchange="updateXmlId('${elem.id}','bumper',this.value)" style="flex:0 1 80px;" placeholder="留空则不输出"></div>
+					<div class="prop-row"><label>ID</label><input type="text" value="${escapeHtml(elem.xmlId||'')}" onchange="updateXmlId('${elem.id}','bumper',this.value)" style="flex:0 1 80px;" placeholder="留空则不输出"></div>
 					<div class="prop-row"><button class="btn-sm" onclick="syncXmlId('${elem.id}','${realType}')">同步编号到ID</button></div>
 					<div class="prop-row"><label>位置 (X,Y,Z)</label>
 						<input type="number" value="${elem.x}" onchange="updateBumperPos('${elem.id}','x',parseInt(this.value))" style="width:50px;">
@@ -441,6 +448,13 @@ function updatePanel() {
 				break;
 
 			case 'button': {
+                
+                const isSub = !!elem._parentOtcube;
+                const subBadge = isSub
+                    ? `<span style="color:var(--accent);font-size:11px;padding:1px 6px;border:1px solid var(--accent);margin-left:4px;">来自提示方块 #${elem._parentOtcube}</span>`
+                    : '';
+                html = html.replace(`<strong>${typeName} #${elem.id}`, `<strong>${typeName} #${elem.id}${subBadge}`);
+                
 				const movingOpts = state.movingPlatforms.filter(m => m.xmlId).map(m => m.xmlId);
 				const bumperOpts = state.bumpers.filter(m => m.xmlId).map(m => m.xmlId);
 				
@@ -473,7 +487,7 @@ function updatePanel() {
 				}
 
 				html += `
-					<div class="prop-row"><label>ID</label><input type="text" value="${elem.xmlId||''}" onchange="updateXmlId('${elem.id}','button',this.value)" style="flex:0 1 80px;" placeholder="留空则不输出"></div>
+					<div class="prop-row"><label>ID</label><input type="text" value="${escapeHtml(elem.xmlId||'')}" onchange="updateXmlId('${elem.id}','button',this.value)" style="flex:0 1 80px;" placeholder="留空则不输出"></div>
 					<div class="prop-row"><button class="btn-sm" onclick="syncXmlId('${elem.id}','${realType}')">同步编号到ID</button></div>
 					<div class="prop-row"><label>位置 (X,Y,Z)</label>
 						<input type="number" value="${displayX}" onchange="updateButtonPos('${elem.id}','x',parseInt(this.value) || 0)" style="width:50px;" ${elem.movingPlatformID ? 'disabled' : ''}>
@@ -533,7 +547,7 @@ function updatePanel() {
 						</div>
 					</div>
 					<div class="prop-row"><label>触发成就</label>
-						<input type="text" value="${elem.triggerAchievements || ''}" onchange="updateButtonProp('${elem.id}','triggerAchievements',this.value)" placeholder="ID1,ID2">
+						<input type="text" value="${escapeHtml(elem.triggerAchievements || '')}" onchange="updateButtonProp('${elem.id}','triggerAchievements',this.value)" placeholder="ID1,ID2">
 					</div>
 					<div class="prop-row"><span class="chk-title">影响按钮</span>
 						<div class="chk-group">
@@ -611,7 +625,7 @@ function updatePanel() {
 						</div>
 					</div>
 					<div class="prop-row"><label>触发成就</label>
-						<input type="text" value="${elem.triggerAchievements || ''}" onchange="updateButtonSeqProp('${elem.id}','triggerAchievements',this.value)" placeholder="ID1,ID2">
+						<input type="text" value="${escapeHtml(elem.triggerAchievements || '')}" onchange="updateButtonSeqProp('${elem.id}','triggerAchievements',this.value)" placeholder="ID1,ID2">
 					</div>
 					<div class="prop-row"><span class="chk-title">影响按钮</span>
 						<div class="chk-group">
@@ -681,11 +695,14 @@ function updatePanel() {
 			}
 
 			case 'othercube': {
+                const subMPs = getSubMPs(elem.id);
+                const subBtns = getSubBtns(elem.id);
+                
 				const movingOpts = state.movingPlatforms.filter(m => m.xmlId).map(m => m.xmlId);
 				const allMovingIds = state.movingPlatforms.map(m => m.id);
 				const allButtonIds = state.buttons.map(b => b.id);
-				const subMPs = elem.subMovingPlatforms || [];
-				const subBtns = elem.subButtons || [];
+				//const subMPs = elem.subMovingPlatforms || [];
+				//const subBtns = elem.subButtons || [];
 				const keyEvents = elem.keyEvents || [];
 
 				html += `
@@ -726,61 +743,35 @@ function updatePanel() {
 						<!-- 子 MovingPlatform -->
 						<div style="margin:6px 0;">
 							<span style="color:var(--accent);">子 MovingPlatform</span>
-							<button class="btn-sm" onclick="addOtherCubeSubMP('${elem.id}')">+ 添加</button>
+                            ${subMPs.length === 0 ? `<button class="btn-sm" onclick="addOtherCubeSubMP('${elem.id}')">+ 添加</button>` : ''}
 						</div>
 						<div class="waypoint-list" id="otherCubeSubMPList">
-							${subMPs.map((mp, idx) => `
-								<div class="waypoint-item" style="border-bottom:1px solid var(--border);">
-									<span class="wp-label">#${idx+1}</span>
-									<input type="text" value="${mp.autoStart}" placeholder="AutoStart" style="width:60px;" onchange="updateOtherCubeSubMPProp('${elem.id}',${idx},'autoStart',this.value==='true')">
-									<label>循环索引</label>
-									<input type="number" value="${mp.loopStartIndex}" onchange="updateOtherCubeSubMPProp('${elem.id}',${idx},'loopStartIndex',parseInt(this.value))" style="width:50px;">
-									<label>完整方块</label>
-									<input type="checkbox" ${mp.fullBlock?'checked':''} onchange="updateOtherCubeSubMPProp('${elem.id}',${idx},'fullBlock',this.checked)">
-									<button class="btn-sm btn-danger" onclick="removeOtherCubeSubMP('${elem.id}',${idx})">✕</button>
-								</div>
-							`).join('')}
-						</div>
+                            ${subMPs.length === 0
+                                ? '<div style="color:var(--text-faint);padding:4px;">无</div>'
+                                : subMPs.map((mp, idx) => `
+                                    <div class="waypoint-item" style="display:flex; gap:6px; align-items:center;">
+                                        <span>子 MP #${mp.id}${mp.xmlId ? '('+mp.xmlId+')' : ''}</span>
+                                        <button class="btn-sm" onclick="selectElement('moving','${mp.id}')">✎ 编辑</button>
+                                        <button class="btn-sm btn-danger" onclick="removeOtherCubeSubMP('${elem.id}',${idx})">✕</button>
+                                    </div>
+                                `).join('')}
+                        </div>
 						<!-- 子 Button -->
 						<div style="margin:6px 0;">
 							<span style="color:var(--accent);">子 Button</span>
-							<button class="btn-sm" onclick="addOtherCubeSubButton('${elem.id}')">+ 添加</button>
+							${subBtns.length === 0 ? `<button class="btn-sm" onclick="addOtherCubeSubButton('${elem.id}')">+ 添加</button>` : ''}
 						</div>
 						<div class="waypoint-list" id="otherCubeSubButtonList">
-							${subBtns.map((btn, idx) => `
-								<div class="waypoint-item" style="border-bottom:1px solid var(--border);">
-									<span class="wp-label">#${idx+1}</span>
-									<label>可见</label>
-									<input type="checkbox" ${btn.visible?'checked':''} onchange="updateOtherCubeSubButtonProp('${elem.id}',${idx},'visible',this.checked)">
-									<label>禁用次数</label>
-									<input type="number" value="${btn.disableCount}" onchange="updateOtherCubeSubButtonProp('${elem.id}',${idx},'disableCount',parseInt(this.value))" style="width:50px;">
-									<label>模式</label>
-									<select onchange="updateOtherCubeSubButtonProp('${elem.id}',${idx},'mode',this.value)">
-										<option value="StayDown" ${btn.mode==='StayDown'?'selected':''}>StayDown</option>
-										<option value="StayUp" ${btn.mode==='StayUp'?'selected':''}>StayUp</option>
-										<option value="Toggle" ${btn.mode==='Toggle'?'selected':''}>Toggle</option>
-									</select>
-									<br>
-									<span class="chk-title">影响移动平台 (多选)</span>
-									<div class="chk-group" style="flex:1;">
-										${allMovingIds.map(mid => `<label><input type="checkbox" ${(btn.affectMoving||'').split(',').includes(mid)?'checked':''} onchange="updateOtherCubeSubButtonChecklist('${elem.id}',${idx},'affectMoving','${mid}',this.checked)">${mid}</label>`).join('')}
-									</div>
-									<div style="width:100%;margin-top:2px;">
-										<span class="chk-title">影响撞击器 (多选)</span>
-										<div class="chk-group" style="flex:1;">
-											${state.bumpers.map(b => `<label><input type="checkbox" ${(btn.affectBumpers||'').split(',').includes(b.id)?'checked':''} onchange="updateOtherCubeSubButtonChecklist('${elem.id}',${idx},'affectBumpers','${b.id}',this.checked)">${b.id}</label>`).join('')}
-										</div>
-									</div>
-									<div style="width:100%;margin-top:2px;">
-										<span class="chk-title">影响按钮 (多选)</span>
-										<div class="chk-group" style="flex:1;">
-											${allButtonIds.map(bid => `<label><input type="checkbox" ${(btn.affectButtons||'').split(',').includes(bid)?'checked':''} onchange="updateOtherCubeSubButtonChecklist('${elem.id}',${idx},'affectButtons','${bid}',this.checked)">${bid}</label>`).join('')}
-										</div>
-									</div>
-									<button class="btn-sm btn-danger" onclick="removeOtherCubeSubButton('${elem.id}',${idx})">✕</button>
-								</div>
-							`).join('')}
-						</div>
+                            ${subBtns.length === 0
+                                ? '<div style="color:var(--text-faint);padding:4px;">无</div>'
+                                : subBtns.map((btn, idx) => `
+                                    <div class="waypoint-item" style="display:flex; gap:6px; align-items:center;">
+                                        <span>子按钮 #${btn.id}${btn.xmlId ? '('+btn.xmlId+')' : ''}</span>
+                                        <button class="btn-sm" onclick="selectElement('button','${btn.id}')">✎ 编辑</button>
+                                        <button class="btn-sm btn-danger" onclick="removeOtherCubeSubButton('${elem.id}',${idx})">✕</button>
+                                    </div>
+                                `).join('')}
+                        </div>
 						<!-- KeyEvents -->
 						<div style="margin:6px 0;">
 							<span style="color:var(--accent);">按键事件</span>

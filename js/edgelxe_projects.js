@@ -209,6 +209,11 @@ function saveProjectData(pid, data) {
                     .then(() => {
                         if (proj) { proj.storage = 'idb'; saveProjectStore(store); }
                         showToast(`⚠️ localStorage 已满，「${proj?.name || pid}」已转存到 IDB`);
+                        // 如果项目面板正开着，立刻刷新状态
+                        const dlg = document.getElementById('projectManagerDialog');
+                        if (dlg && dlg.style.display === 'flex') {
+                            renderProjectList();
+                        }
                     })
                     .catch(err => console.error('[项目] 转 IDB 失败', err));
                 return true;
@@ -440,6 +445,7 @@ function saveCurrentToProject() {
 
     // 更新元数据
     proj.name = (data.level && data.level.name) || proj.name;
+    proj.levelId = (data.level && data.level.id) || proj.levelId;
     proj.updatedAt = Date.now();
     saveProjectStore(store);
 }
@@ -516,7 +522,7 @@ async function _tryMigrateToLs(pid, data) {
     return false;
 }
 
-async function switchProject(id) {
+/*async function switchProject(id) {
     if (!id) return;
     if (id === getCurrentProjectId()) return;
 
@@ -552,25 +558,258 @@ async function switchProject(id) {
     }
 
     showToast(`已切换到项目：${proj ? (proj.name || '(未命名)') : '(未命名)'}`);
-}
+}*/
+async function switchProject(id, options) {
+    options = options || {};
+    if (!id) return;
+    if (id === getCurrentProjectId()) return;
 
-async function exportProjectZip(id) {
-    if (id === getCurrentProjectId()) saveCurrentToProject();
-    const data = loadProjectData(id);
-    if (!data) { showToast('项目为空，无可导出内容'); return; }
+    state._suppressUndo = true;
+    state._undoStack = [];
+    state._redoStack = [];
 
-    if (typeof JSZip === 'undefined') { showToast('JSZip 未加载'); return; }
+    // ★ 核心：删除当前项目后调用时跳过 save，否则会把数据写回刚删的 pid
+    if (!options.skipSave) {
+        saveCurrentToProject();
+    }
+
+    setCurrentProjectId(id);
+
+    // 先清空旧项目的 v3 缓存（层 + 元素 + meta）
+    // 不碰 edge_proj_data_<旧pid>，所以旧项目存档完整保留
+    const cleared = clearCurrentCache();
+    if (cleared > 0) console.log(`[切项目] 清空 ${cleared} 个旧 v3 缓存 key`);
+
+    //const data = loadProjectData(id);
+    const data = await loadProjectDataAsync(id);
+    if (data) {
+        restoreData(data);
+    } else {
+        if (typeof newProject === 'function') newProject();
+    }
+
+    state._suppressUndo = false;
+    //state._lastSavedSnapshot = _serializeHistory();
+
+    //if (typeof saveCache === 'function') saveCache();
+    
+    // 切换项目必须强制立即写盘，不能走 saveCache 的防抖
+    // 否则 1) 面板显示的 LS 占用会漏掉 layer 数据 2) 防抖期间崩溃会丢数据
+    if (typeof doRealSaveCache === 'function') {
+        doRealSaveCache();
+    }
+    
+    // 如果开启了自动保存，顺手重置一下定时器，方便后续正常防抖
+    if (typeof saveCache === 'function' && state.settings.autoSave !== false) {
+        saveCache(); 
+    }
 
     const store = loadProjectStore();
     const proj = store.projects.find(p => p.id === id);
-    const baseName = data.outputFileName || (data.level && data.level.name) || (proj && proj.name) || 'project';
+    showToast(`已切换到项目：${proj ? (proj.name || '(未命名)') : '(未命名)'}`);
+}
+
+async function exportProjectZip(id) {
+    const result = await generateProjectZipBlob(id);
+    if (!result) { showToast('项目为空或导出失败'); return; }
+    downloadFile(result.blob, result.fileName);
+    showToast(`已导出：${result.fileName}`);
+}
+
+/*function deleteProject(id) {
+    const store = loadProjectStore();
+    const idx = store.projects.findIndex(p => p.id === id);
+    if (idx < 0) return;
+    if (!confirm(`确定删除项目「${store.projects[idx].name || '(未命名)'}」？`)) return;
+    
+    // 删除数据和元数据
+    deleteProjectData(id);
+    store.projects.splice(idx, 1);
+    saveProjectStore(store);
+    
+    if (getCurrentProjectId() === id) {
+        const next = store.projects[0];
+        if (next) {
+            switchProject(next.id);
+        } else {
+            setCurrentProjectId(null);
+            if (typeof newProject === 'function') newProject();
+        }
+    }
+    showToast('已删除项目');
+}*/
+async function deleteProject(id) {
+    const store = loadProjectStore();
+    const idx = store.projects.findIndex(p => p.id === id);
+    if (idx < 0) return;
+    const projName = store.projects[idx].name || '(未命名)';
+    if (!confirm(`确定删除项目「${projName}」？`)) return;
+
+    const isCurrent = (getCurrentProjectId() === id);
+
+    // 1. 删项目数据（edge_proj_data_<id>）
+    deleteProjectData(id);
+
+    // 2. 更新项目列表
+    store.projects.splice(idx, 1);
+    saveProjectStore(store);
+
+    // 3. 如果删的是当前项目 → 清空编辑缓存
+    if (isCurrent) {
+        setCurrentProjectId(null);           // 先断开，防止任何 sync 写回
+        const cleared = clearCurrentCache(); // 删 v3 分片 + 旧大 key
+        console.log(`[删除项目] 已清空 ${cleared} 个当前缓存 key`);
+
+        const next = store.projects[0];
+        if (next) {
+            // skipSave: true —— 否则 saveCurrentToProject 会把 state 写回刚删的 pid
+            await switchProject(next.id, { skipSave: true });
+        } else {
+            if (typeof newProject === 'function') newProject();
+        }
+    }
+
+    showToast('已删除项目');
+    renderUsageInfo();
+}
+
+// ---------- 弹窗 UI ----------
+function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c =>
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// ==================== localStorage 占用统计 ====================
+function getLocalStorageUsage() {
+    let total = 0;
+    const items = [];
+    for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        const v = localStorage.getItem(k) || '';
+        const size = (k.length + v.length) * 2;   // UTF-16
+        total += size;
+        items.push({ key: k, size });
+    }
+    items.sort((a, b) => b.size - a.size);
+    return { total, items, count: items.length };
+}
+
+// ==================== localStorage 容量测试（集成 lstest.html） ====================
+// 返回 { total, used, available, capped }，单位字节
+async function measureLocalStorageCapacity(onProgress, shouldCancel) {
+    const PROBE_KEY = '__quota_probe__';
+    const CAP = 16 * 1024 * 1024;   // 16M 字符 ≈ 32MB，覆盖所有主流浏览器上限
+
+    function isQuotaErr(e) {
+        return !!e && (e.name === 'QuotaExceededError' ||
+                       e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+                       e.code === 22 || e.code === 1014);
+    }
+    function trySet(n) {
+        try { localStorage.setItem(PROBE_KEY, 'a'.repeat(n)); return true; }
+        catch (e) { if (isQuotaErr(e)) return false; throw e; }
+    }
+    function cleanup() {
+        try { localStorage.removeItem(PROBE_KEY); } catch (_) {}
+    }
+
+    cleanup();
+    if (!trySet(0)) { cleanup(); throw new Error('localStorage 不可写（隐私模式或站点数据被拦截）'); }
+    cleanup();
+
+    // 已用字符数（排除探针键）
+    const usage = getLocalStorageUsage();
+    const usedChars = usage.items
+        .filter(it => !it.key.startsWith(PROBE_KEY))
+        .reduce((sum, it) => sum + Math.floor(it.size / 2), 0);
+
+    if (onProgress) onProgress(0, 0, 0);
+
+    // 探测上限是否可达
+    if (trySet(CAP)) {
+        cleanup();
+        return { total: (usedChars + CAP) * 2, used: usedChars * 2, capped: true };
+    }
+    cleanup();
+
+    // 二分找可用空间
+    let lo = 0, hi = CAP, step = 0;
+    const totalSteps = Math.ceil(Math.log2(CAP)) + 2;
+    while (hi - lo > 1) {
+        if (shouldCancel && shouldCancel()) {
+            cleanup();
+            throw new Error('已取消');
+        }
+        const mid = Math.floor((lo + hi) / 2);
+        if (trySet(mid)) lo = mid; else hi = mid;
+        cleanup();
+        step++;
+        if (onProgress) onProgress(step, totalSteps, lo);
+        await new Promise(r => setTimeout(r, 0));   // 让出主线程
+    }
+
+    return {
+        total: (usedChars + lo) * 2,
+        used: usedChars * 2,
+        available: lo * 2,
+        capped: false
+    };
+}
+
+// ==================== 清空当前编辑缓存（v3 + 旧 key） ====================
+// 注意：只清"当前项目的编辑缓存"，不碰 edge_xml_editor_current_pid / edge_xml_editor_projects
+function clearCurrentCache() {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (k === 'edge_xml_editor' || k.startsWith('edge_xml_editor_v3_')) {
+            keys.push(k);
+        }
+    }
+    keys.forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
+    return keys.length;
+}
+
+function renderUsageInfo() {
+    const el = document.getElementById('pmUsageInfo');
+    if (!el) return;
+    const usage = getLocalStorageUsage();
+    const kb = (usage.total / 1024).toFixed(1);
+    // ★ 优先用测出的总容量，否则 5MB 默认
+    const LIMIT = (state.settings && state.settings.lsCapacity) || (5 * 1024 * 1024);
+    const limitMb = (LIMIT / 1024 / 1024).toFixed(1);
+    const pct = Math.min(100, usage.total / LIMIT * 100);
+    const color = pct > 90 ? 'var(--danger)' : (pct > 70 ? '#b45309' : 'var(--accent)');
+    el.innerHTML = `
+        <div style="display:flex;align-items:center;gap:6px;">
+            <span>占用:</span>
+            <span style="font-family:Consolas,monospace;color:var(--text);">${kb} KB</span>
+            <span style="color:var(--text-faint);">(${pct.toFixed(1)}% / ${limitMb}MB)</span>
+        </div>
+        <div style="height:4px;background:var(--border);margin-top:3px;max-width:180px;">
+            <div style="width:${pct}%;height:100%;background:${color};transition:width .2s;"></div>
+        </div>
+    `;
+}
+
+// ==================== 项目 → ZIP Blob（抽离自 exportProjectZip） ====================
+async function generateProjectZipBlob(id) {
+    if (id === getCurrentProjectId()) saveCurrentToProject();
+    //const data = loadProjectData(id);
+    const data = await loadProjectDataAsync(id);
+    if (!data) return null;
+    if (typeof JSZip === 'undefined') return null;
+
+    const store = loadProjectStore();
+    const proj = store.projects.find(p => p.id === id);
+    const baseName = (data.level && data.level.name) || (proj && proj.name) || 'project';
     const zip = new JSZip();
 
-    // XML
     const xmlString = dataToXml(data);
     zip.file(`${baseName}.xml`, xmlString);
 
-    // PNG
     const { w, l, h } = data.level.size;
     for (let z = 0; z < h; z++) {
         const layer = data.staticBlocks && data.staticBlocks[z];
@@ -602,37 +841,89 @@ async function exportProjectZip(id) {
     }
 
     const content = await zip.generateAsync({ type: 'blob' });
-    downloadFile(content, `${baseName}.zip`);
-    showToast(`已导出：${baseName}.zip`);
+    return { blob: content, fileName: `${baseName}.zip`, baseName };
 }
 
-function deleteProject(id) {
+// ==================== 嵌套导出全部项目 ====================
+async function exportAllProjectsAsNestedZip() {
+    if (typeof JSZip === 'undefined') { showToast('JSZip 未加载'); return null; }
     const store = loadProjectStore();
-    const idx = store.projects.findIndex(p => p.id === id);
-    if (idx < 0) return;
-    if (!confirm(`确定删除项目「${store.projects[idx].name || '(未命名)'}」？`)) return;
-    
-    // 删除数据和元数据
-    deleteProjectData(id);
-    store.projects.splice(idx, 1);
-    saveProjectStore(store);
-    
-    if (getCurrentProjectId() === id) {
-        const next = store.projects[0];
-        if (next) {
-            switchProject(next.id);
-        } else {
-            setCurrentProjectId(null);
-            if (typeof newProject === 'function') newProject();
+    if (store.projects.length === 0) { showToast('没有项目可导出'); return null; }
+
+    saveCurrentToProject();
+    showToast(`正在打包 ${store.projects.length} 个项目...`);
+
+    const outerZip = new JSZip();
+    const usedNames = new Set();
+    let success = 0, fail = 0;
+
+    for (const proj of store.projects) {
+        try {
+            const result = await generateProjectZipBlob(proj.id);
+            if (!result) { fail++; continue; }
+            // 处理同名项目
+            let name = result.fileName;
+            if (usedNames.has(name)) {
+                const dot = name.lastIndexOf('.');
+                const base = dot >= 0 ? name.slice(0, dot) : name;
+                const ext = dot >= 0 ? name.slice(dot) : '';
+                let i = 2;
+                while (usedNames.has(`${base}_${i}${ext}`)) i++;
+                name = `${base}_${i}${ext}`;
+            }
+            usedNames.add(name);
+            outerZip.file(name, result.blob);
+            success++;
+        } catch (e) {
+            console.error('[导出全部] 项目失败', proj.id, e);
+            fail++;
         }
     }
-    showToast('已删除项目');
+
+    if (success === 0) { showToast('所有项目导出失败'); return null; }
+
+    const blob = await outerZip.generateAsync({ type: 'blob' });
+    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const fileName = `EdgeProjects_${ts}.zip`;
+    downloadFile(blob, fileName);
+    showToast(`已导出 ${success} 个项目${fail ? `（${fail} 个失败）` : ''}`);
+    return blob;
 }
 
-// ---------- 弹窗 UI ----------
-function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, c =>
-        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// ==================== 清空 localStorage ====================
+async function clearAllLocalStorage() {
+    if (!confirm('⚠️ 确定清空 localStorage 中的所有数据吗？\n\n将删除所有项目、缓存、设置。此操作不可恢复！')) {
+        return;
+    }
+
+    const wantExport = confirm(
+        '💾 是否先导出所有项目数据（XML + PNG 嵌套 ZIP）？\n\n' +
+        '点「确定」= 导出后清空\n' +
+        '点「取消」= 直接清空（数据永久丢失）'
+    );
+
+    if (wantExport) {
+        try {
+            const blob = await exportAllProjectsAsNestedZip();
+            if (!blob) {
+                if (!confirm('导出失败或无项目，仍然清空吗？')) return;
+            } else {
+                // 给下载启动留点时间
+                await new Promise(r => setTimeout(r, 500));
+            }
+        } catch (e) {
+            console.error('[清空] 导出失败', e);
+            if (!confirm('导出失败，仍然清空吗？\n\n错误: ' + e.message)) return;
+        }
+    }
+
+    try {
+        localStorage.clear();
+        showToast('✅ localStorage 已清空，正在刷新页面...');
+        setTimeout(() => location.reload(), 800);
+    } catch (e) {
+        showToast('清空失败: ' + e.message);
+    }
 }
 
 function renderProjectList() {
@@ -652,7 +943,23 @@ function renderProjectList() {
         const tag = getProjectTag(p);
         
         let lvName = p.name || '(未命名)';
-        let lvId = '-';
+        let lvId = p.levelId || '-';
+        
+        if (isCur) {
+            // 当前项目从 state 实时读取，最准
+            lvName = state.level.name || lvName;
+            lvId = state.level.id || '-';
+        } else {
+            // 非当前项目：优先用元数据里的缓存，如果以前没缓存过（老版本数据），才去读本地
+            if (lvId === '-') {
+                const d = loadProjectData(p.id);
+                if (d && d.level) {
+                    lvName = d.level.name || lvName;
+                    lvId = d.level.id || '-';
+                }
+            }
+        }
+        /*let lvId = '-';
         if (!isCur) {
             const d = loadProjectData(p.id);
             if (d && d.level) {
@@ -662,9 +969,9 @@ function renderProjectList() {
         } else {
             lvName = state.level.name || lvName;
             lvId = state.level.id || '-';
-        }
+        }*/
 
-        // ★ 按钮加上 width:auto 防止被全局样式撑满
+        // 按钮加上 width:auto 防止被全局样式撑满
         html += `
             <div class="pm-item" style="
                 display:flex; align-items:center; gap:12px;
@@ -684,7 +991,7 @@ function renderProjectList() {
                 <div style="display:flex; gap:6px;" onclick="event.stopPropagation();">
                     ${p.storage === 'idb' 
                         ? `<span class="pm-badge" style="font-size:11px;color:#b45309;padding:1px 6px;border:1px solid #b45309;">🗄 IDB</span>` 
-                        : `<span class="pm-badge" style="font-size:11px;color:#0067c0;padding:1px 6px;border:1px solid #0067c0;">💾 本地</span>`}
+                        : `<span class="pm-badge" style="font-size:11px;color:#0067c0;padding:1px 6px;border:1px solid #0067c0;">💾 LS</span>`}
                     ${p.storage === 'idb' 
                         ? `<button onclick="event.stopPropagation(); PM.migrate('${p.id}')" title="尝试迁回 localStorage" class="btn-sm" style="width:auto; flex-shrink:0;">⬆ 迁回</button>` 
                         : ''}
@@ -696,6 +1003,7 @@ function renderProjectList() {
         `;
     });
     list.innerHTML = html;
+    renderUsageInfo();
 }
 
 function openProjectManager() {
@@ -717,26 +1025,119 @@ function openProjectManager() {
                     </button>
                 </div>
                 <div id="pmList" style="flex: 1; overflow-y: auto; min-height: 200px;"></div>
-                <div style="text-align:right; margin-top:12px; flex-shrink: 0;">
-                    <button class="cancel-btn" onclick="PM.close()" style="width:auto; display:inline-block; margin:0; flex-shrink: 0;">
-                        关闭
-                    </button>
-                </div>
+				<div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; flex-shrink: 0; gap:8px;">
+				    <div id="pmUsageInfo" style="font-size:11px; color:var(--text-dim); flex:1; min-width:0;"></div>
+				    <div style="display:flex; gap:8px;">
+				        <button id="pmOptionsBtn" class="btn-sm" style="width:auto; display:inline-block; margin:0; flex-shrink:0;">⚙ 选项</button>
+				        <button class="cancel-btn" onclick="PM.close()" style="width:auto; display:inline-block; margin:0; flex-shrink:0;">
+				            关闭
+				        </button>
+				    </div>
+				</div>
             </div>
         `;
         document.body.appendChild(dlg);
         dlg.addEventListener('click', e => { if (e.target === dlg) closeProjectManager(); });
         document.getElementById('pmCreateBtn').addEventListener('click', createNewProjectFromUI);
+        document.getElementById('pmOptionsBtn').addEventListener('click', openProjectOptions);
         if (typeof fixFormFieldAssociations === 'function') fixFormFieldAssociations(dlg);
     }
     dlg.style.display = 'flex';
     dlg.classList.add('active');
     renderProjectList();
+    renderUsageInfo();
 }
 
 function closeProjectManager() {
     const dlg = document.getElementById('projectManagerDialog');
     if (dlg) { dlg.style.display = 'none'; dlg.classList.remove('active'); }
+}
+
+function openProjectOptions() {
+    let dlg = document.getElementById('pmOptionsDialog');
+    if (!dlg) {
+        dlg = document.createElement('div');
+        dlg.id = 'pmOptionsDialog';
+        dlg.className = 'select-dialog';
+        dlg.style.display = 'none';
+        dlg.style.zIndex = '1100';
+        dlg.innerHTML = `
+            <div class="dialog-box" style="min-width:360px;padding:16px;">
+                <h4 style="margin:0 0 12px 0;">⚙ 项目选项</h4>
+                <div style="display:flex;flex-direction:column;gap:8px;">
+                    <button id="pmMeasureLsBtn" class="btn-sm" style="text-align:left;width:100%;height:28px;">
+                        📏 测试 localStorage 容量
+                    </button>
+                    <button id="pmExportAllBtn" class="btn-sm" style="text-align:left;width:100%;height:28px;">
+                        📦 导出所有项目（嵌套 ZIP）
+                    </button>
+                    <button id="pmClearAllBtn" class="btn-sm btn-danger" style="text-align:left;width:100%;height:28px;">
+                        🗑 清空 localStorage
+                    </button>
+                </div>
+                <div style="font-size:11px;color:var(--text-faint);margin-top:10px;line-height:1.5;">
+                    提示：「测试容量」会短暂占满存储并自动清理，约 5~10 秒；<br>
+                    「清空 localStorage」会删除所有项目、缓存和设置，建议先导出备份。
+                </div>
+                <div style="text-align:right;margin-top:12px;">
+                    <button class="cancel-btn" id="pmOptionsCloseBtn" style="width:auto;display:inline-block;margin:0;">关闭</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(dlg);
+        dlg.addEventListener('click', e => { if (e.target === dlg) dlg.style.display = 'none'; });
+
+        // ★ 测试容量
+        document.getElementById('pmMeasureLsBtn').addEventListener('click', async () => {
+            const btn = document.getElementById('pmMeasureLsBtn');
+            let cancelled = false;
+            let testing = true;
+            btn.textContent = '⏳ 准备中...（点击取消）';
+            btn.onclick = () => { cancelled = true; btn.textContent = '⏳ 正在取消...'; };
+
+            try {
+                const result = await measureLocalStorageCapacity(
+                    (step, total, currentChars) => {
+                        if (!testing) return;
+                        if (total === 0) return;
+                        btn.textContent = `⏳ 测试中 ${step}/${total} (${(currentChars * 2 / 1024 / 1024).toFixed(1)} MB) 点击取消`;
+                    },
+                    () => cancelled
+                );
+                testing = false;
+
+                state.settings.lsCapacity = result.total;
+                saveSettingsOnly();
+                renderUsageInfo();
+
+                if (result.capped) {
+                    showToast(`容量 ≥ ${(result.total / 1024 / 1024).toFixed(1)} MB（已超探测上限）`);
+                } else {
+                    showToast(`测得 localStorage 总容量约 ${(result.total / 1024 / 1024).toFixed(2)} MB，已更新显示`);
+                }
+            } catch (e) {
+                testing = false;
+                if (e.message === '已取消') showToast('已取消测试');
+                else showToast('测试失败: ' + e.message);
+            } finally {
+                btn.textContent = '📏 测试 localStorage 容量';
+                btn.onclick = null;
+            }
+        });
+
+        document.getElementById('pmExportAllBtn').addEventListener('click', async () => {
+            dlg.style.display = 'none';
+            await exportAllProjectsAsNestedZip();
+        });
+        document.getElementById('pmClearAllBtn').addEventListener('click', async () => {
+            dlg.style.display = 'none';
+            await clearAllLocalStorage();
+        });
+        document.getElementById('pmOptionsCloseBtn').addEventListener('click', () => {
+            dlg.style.display = 'none';
+        });
+    }
+    dlg.style.display = 'flex';
 }
 
 async function createNewProjectFromUI() {
@@ -754,14 +1155,15 @@ async function createNewProjectFromUI() {
     renderProjectList();
 }
 
-function duplicateProjectFromUI(id) {
+async function duplicateProjectFromUI(id) {
     if (id === getCurrentProjectId()) saveCurrentToProject();
     
     const store = loadProjectStore();
     const src = store.projects.find(p => p.id === id);
     if (!src) return;
     
-    const data = loadProjectData(id);
+    //const data = loadProjectData(id);
+    const data = await loadProjectDataAsync(id);
     const copyId = createProject((src.name || '项目') + ' - 副本', data);
     
     if (copyId) {
@@ -795,10 +1197,18 @@ window.PM = {
     open: openProjectManager,
     close: closeProjectManager,
     switch(id) { switchProject(id).then(() => renderProjectList()); },
-    remove(id) { deleteProject(id); renderProjectList(); },
+    //remove(id) { deleteProject(id); renderProjectList(); },
+    remove(id) { 
+        deleteProject(id).then(() => renderProjectList()); 
+    },
     duplicate(id) { duplicateProjectFromUI(id); },
     exportZip(id) { exportProjectZip(id); },
     sync() { saveCurrentToProject(); },
+    
+    getUsage: getLocalStorageUsage,
+	exportAllAsNestedZip: exportAllProjectsAsNestedZip,
+	clearAll: clearAllLocalStorage,
+	openOptions: openProjectOptions,
     
     async migrate(id) {
         const data = await loadProjectDataAsync(id);
