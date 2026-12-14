@@ -97,23 +97,31 @@
 		tr.active { background: var(--bg-active); }
 		
 		/* ============ 分组头 sticky（粘在表头下方） ============ */
-		tr.group-header { font-weight: bold; font-size: 13px; }
-		tr.group-header td {
-		    position: sticky;
+        tr.group-header { font-weight: bold; font-size: 13px; }
+        tr.group-header td {
+            position: sticky;
             top: calc(var(--thead-height, 26px) - 1px);
-		    z-index: 20;
-		    background: var(--accent-soft);
-		    border-bottom: 2px solid var(--accent);
-		}
-		/* 未列出文件分组用黄色警示 */
-		tr.group-header.unlisted td {
-		    background: #fff4d6;
-		    border-bottom-color: #e0a33c;
-		}
-		html.dark tr.group-header.unlisted td {
-		    background: #3a2f1a;
-		    border-bottom-color: #b47a20;
-		}
+            z-index: 20;
+            background: var(--accent-soft);
+            
+            /* ★ 1. 移除原来的 border-bottom */
+            border-bottom: none !important;
+            /* ★ 2. 改用 inset box-shadow 画底边，防止被下方行遮挡 */
+            box-shadow: inset 0 -2px 0 0 var(--accent);
+            
+            /* ★ 3. 强制固定高度（包含 padding），保证有无 input 框的组头高度一致 */
+            height: 30px;
+            padding: 4px 8px; 
+        }
+        tr.group-header.unlisted td {
+            background: #fff4d6;
+            /* 未列出分组的底边颜色 */
+            box-shadow: inset 0 -2px 0 0 #e0a33c;
+        }
+        html.dark tr.group-header.unlisted td {
+            background: #3a2f1a;
+            box-shadow: inset 0 -2px 0 0 #b47a20;
+        }
         
         td input[type="number"] { width: 60px; }
         .cell-actions { display: flex; gap: 4px; flex-wrap: wrap; }
@@ -511,6 +519,8 @@
 		    refreshList();
 		};
 		
+        document.getElementById('refreshBtn').onclick = () => { refreshList(); };
+        
 		document.getElementById('addPathBtn').onclick = async () => {
 		    const file = await ipcRenderer.invoke('select-file');
 		    if (file && file.toLowerCase().endsWith('.exe') && !gamePaths.includes(file)) {

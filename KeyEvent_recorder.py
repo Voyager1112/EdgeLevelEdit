@@ -19,7 +19,6 @@ class RecorderApp:
         self.recording = False
         self.pressed_keys = set()      # 当前按下的键
         self.start_time = None         # 录制开始时间（第一次按下时设置）
-        self.last_key = None           # 上次事件的按键方向
 
         self.dir_map = {
             Key.up: 'North',
@@ -74,7 +73,6 @@ class RecorderApp:
         self.events = []
         self.pressed_keys.clear()
         self.start_time = None
-        self.last_key = None
 
         self.output.delete(1.0, tk.END)
         self.output.insert(tk.END, "🎙 录制中... 按下方向键 (按空格停止)\n")
@@ -109,7 +107,7 @@ class RecorderApp:
         if key_name in self.pressed_keys:
             return
 
-        now = time.time()
+        now = time.perf_counter()
         if self.start_time is None:
             # 第一次按下：设置起始时间，不重置计时
             self.start_time = now
@@ -125,7 +123,6 @@ class RecorderApp:
         self.output.see(tk.END)
 
         self.pressed_keys.add(key_name)
-        self.last_key = key_name
 
     def on_release(self, key):
         if not self.recording or key not in self.dir_map:
@@ -134,7 +131,7 @@ class RecorderApp:
         if key_name not in self.pressed_keys:
             return
 
-        now = time.time()
+        now = time.perf_counter()
         if self.start_time is None:
             return  # 理论上不会发生
 

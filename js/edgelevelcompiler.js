@@ -68,6 +68,7 @@ class BinWriter {
     }
     writeInt8(v) { this.ensure(1); this.view.setInt8(this.offset, v); this.offset += 1; }
     writeInt16(v) { this.ensure(2); this.view.setInt16(this.offset, v, true); this.offset += 2; }
+    writeUint16(v) { this.ensure(2); this.view.setUint16(this.offset, v, true); this.offset += 2; }
     writeInt32(v) { this.ensure(4); this.view.setInt32(this.offset, v, true); this.offset += 4; }
     writeUint8(v) { this.ensure(1); this.view.setUint8(this.offset, v); this.offset += 1; }
     writeBool(v) { this.writeUint8(v ? 1 : 0); }
@@ -2032,7 +2033,12 @@ class EdgeCompiler {
 		// ---- Header ----
 		W.writeInt32(levelId);
 		W.writeString(name);
-		for (let i = 0; i < 5; i++) W.writeInt16(tt[i] || 0);
+		//for (let i = 0; i < 5; i++) W.writeInt16(tt[i] || 0);
+        for (let i = 0; i < 5; i++) {
+            // 确保不超过 16位无符号上限
+            const v = Math.min(65535, Math.max(0, tt[i] || 0));
+            W.writeUint16(v);
+        }
 		W.writeInt16(prs.length);
 
 		// ---- Level Body ----
@@ -2411,7 +2417,7 @@ class EdgeDecompiler {
         const levelId = this.readInt32();
         const name = this.readString();
         const thresholds = [];
-        for (let i = 0; i < 5; i++) thresholds.push(this.readInt16());
+        for (let i = 0; i < 5; i++) thresholds.push(this.readUint16());
         const prismCount = this.readInt16();
 
         const height = this.readUint8();

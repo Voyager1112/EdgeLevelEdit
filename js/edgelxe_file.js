@@ -571,7 +571,13 @@ async function loadXMLAndPNG(files) {
 			const id = getAttrIgnoreCase('ID', '10001');
 			const name = getAttrIgnoreCase('Name', 'MyLevel');
 			const timeStr = getAttrIgnoreCase('TimeThresholds', '9,25,55,85,145');
-			const times = timeStr.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
+			//const times = timeStr.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
+            const times = timeStr.split(',').map(s => {
+			    let v = parseInt(s.trim());
+			    if (isNaN(v)) return NaN;
+			    if (v < 0) v += 65536; // 如果XML里是无符号数被当成了负数，这里转回来
+			    return Math.min(65535, Math.max(0, v));
+			}).filter(n => !isNaN(n));
 			if (times.length !== 5) { showToast('时间阈值格式错误'); return; }
 			const sizeStr = getAttrIgnoreCase('Size', '10x10x3');
 			const sizeParts = sizeStr.split('x').map(s => parseInt(s.trim()));

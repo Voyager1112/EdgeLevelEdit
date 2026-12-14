@@ -24,7 +24,7 @@
 
 - **多项目管理**：内置项目管理系统，支持多关卡切换、创建副本、独立导出及存储。
 
-- **高级语法糖支持**：包括快速尾迹生成 (`Trace`)、统一运动 (`RelatedTo`)、自动生成静态发光移动方块等。
+- **高级语法糖支持**：包括快速尾迹生成 ( `Trace` )、统一运动 ( `RelatedTo` )、自动生成静态发光移动方块等。
 
 
 ## 🚀 快速开始
@@ -108,7 +108,7 @@ npm run build
 
 - **EDGE Tool (C#)**
 
-&#x20; - 参考文件：`ESO.cs`, `ESOHeader.cs`, `ESOFooter.cs`, `ESOModels.cs`, `CRC32.cs`
+&#x20; - 参考文件： `ESO.cs`, `ESOHeader.cs`, `ESOFooter.cs`, `ESOModels.cs`, `CRC32.cs`
 
 &#x20; - 作者：Mygod
 
@@ -116,7 +116,7 @@ npm run build
 
 - **EdgeBin 结构定义 (C Header)**
 
-&#x20; - 参考文件：`EdgeBin.h`
+&#x20; - 参考文件： `EdgeBin.h`
 
 &#x20; - 链接：https://github.com/Mygod/EDGE/blob/master/EdgeTool/Core/Level/EdgeBin.h
 
@@ -140,8 +140,8 @@ npm run build
 ### 附录
 
 KeyEvent_recorder.exe SHA256: 
-`6ADC920E55A7E9F8F90D9E3C92E2CCAC0A560A3EFBD008F7C527B153DB189F45`
-
+`6ADC920E55A7E9F8F90D9E3C92E2CCAC0A560A3EFBD008F7C527B153DB189F45`（旧版）
+`F962AECE482E7160DEFB6D44D39101B2290CB1009EE0E5B7E86336B0D920F84A`（新版）
 ---
 
 *注意：请遵守 EDGE 游戏的最终用户许可协议及相关二次开发规范。*

@@ -958,11 +958,19 @@ function applyLevel() {
     const id = levelIdInput.value.trim() || '10001';
     const name = levelNameInput.value.trim();
     const timeStr = levelTimeInput.value;
-    const times = timeStr.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
+    //const times = timeStr.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
+    const times = timeStr.split(',').map(s => {
+        let v = parseInt(s.trim());
+        if (isNaN(v)) return NaN;
+        // 容错：如果输入了负数，自动转回无符号 16 位（兼容旧数据）
+        if (v < 0) v += 65536; 
+        // 限制在合法范围内
+        return Math.min(65535, Math.max(0, v));
+    }).filter(n => !isNaN(n));
     if (times.length !== 5) { showToast('时间阈值必须为5个数字'); return; }
-    for (let i = 1; i < times.length; i++) {
+    /*for (let i = 1; i < times.length; i++) {
         if (times[i] <= times[i - 1]) { showToast('时间阈值必须严格递增'); return; }
-    }
+    }*/
     const w = parseInt(sizeWInput.value) || 10;
     const l = parseInt(sizeLInput.value) || 10;
     const h = parseInt(sizeHInput.value) || 3;
